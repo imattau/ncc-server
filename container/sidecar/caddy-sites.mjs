@@ -17,7 +17,7 @@ const OPERATOR_PUBKEY = /^[0-9a-f]{64}$/;
 const LOOPBACK = /^127\.0\.0\.1:([1-9][0-9]{0,4})$/;
 const HOST_VALUE = /^[A-Za-z0-9.:[\]-]{1,253}$/;
 const BODY_LIMITS = new Set(['small', 'app']);
-const TARGET_KINDS = new Set(['proxy', 'search', 'static', 'admin']);
+const TARGET_KINDS = new Set(['proxy', 'search', 'static', 'admin', 'nsite']);
 const RESERVED_SUFFIXES = [
   'localhost',
   'local',
@@ -105,6 +105,12 @@ function normalizeTarget(value, serviceId) {
   }
 
   const body = normalizeBody(value.body, `${serviceId}.target.body`);
+  if (value.kind === 'nsite') {
+    if (typeof value.id !== 'string' || !/^[a-z0-9-]{0,12}[a-z0-9]$/.test(value.id)) {
+      fail(`${serviceId}: invalid nsite id`);
+    }
+    return { kind: 'nsite', id: value.id };
+  }
   if (value.kind === 'proxy') {
     return {
       kind: 'proxy',
@@ -193,6 +199,17 @@ function renderProxy(site) {
 \tlog {
 \t\toutput stdout
 \t}
+}`;
+}
+
+function renderNsite(site) {
+  return `https://${site.domain} {
+	import ncc_security_headers
+	import ncc_body_small
+	encode gzip
+	reverse_proxy 127.0.0.1:3018 {
+		header_up X-NCC-Nsite ${site.target.id}
+	}
 }`;
 }
 
@@ -290,6 +307,7 @@ export function renderCaddySites(input) {
     if (site.target.kind === 'proxy') blocks.push(renderProxy(site));
     else if (site.target.kind === 'search') blocks.push(renderSearch(site));
     else if (site.target.kind === 'static') blocks.push(renderStatic(site, operatorPubkey));
+    else if (site.target.kind === 'nsite') blocks.push(renderNsite(site));
     else blocks.push(renderAdmin(site, operatorPubkey));
 
     blocks.push(renderHttpRedirect(site.domain));

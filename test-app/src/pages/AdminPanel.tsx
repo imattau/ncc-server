@@ -1,3 +1,4 @@
+import { NsitesPanel } from './NsitesPanel';
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useNostrLogin } from '@nostrify/react/login';
 import {
@@ -86,7 +87,7 @@ import {
 import type { PanelSigner } from '@/lib/nip98';
 import './admin-panel.css';
 
-type Section = 'Overview' | 'Apps' | 'Installed' | 'Activity' | 'Admins' | 'Settings';
+type Section = 'Overview' | 'Apps' | 'Nsites' | 'Installed' | 'Activity' | 'Admins' | 'Settings';
 type AdminAccess = 'idle' | 'checking' | 'admin' | 'denied' | 'unavailable';
 type AdminListState = 'idle' | 'ready' | 'error';
 type SettingsState = 'idle' | 'loading' | 'ready' | 'error';
@@ -266,6 +267,7 @@ const navItems: { label: Section; icon: LucideIcon }[] = [
   { label: 'Overview', icon: Activity },
   { label: 'Apps', icon: Layers3 },
   { label: 'Installed', icon: Server },
+  { label: 'Nsites', icon: Globe },
   { label: 'Activity', icon: TerminalSquare },
   { label: 'Admins', icon: Users },
   { label: 'Settings', icon: Settings2 },
@@ -2684,6 +2686,12 @@ export default function AdminPanel() {
               {recordsError ? <CircleAlert size={14} /> : <RefreshCw size={14} className="spin" />}
               <span>{recordsError ? `Could not read NCC records: ${recordsError}` : 'Reading published NCC records from your relays…'}</span>
             </div>
+          )}
+
+          {section === 'Nsites' && (
+            authorized && apiBase && user
+              ? <NsitesPanel key={user.pubkey} apiBase={apiBase} signer={user.signer} />
+              : <p>Sign in as an NCC admin to manage nsites.</p>
           )}
 
           {section === 'Overview' && (

@@ -611,11 +611,9 @@ even when `CONTENT_ROOT` holds an operator's own site.
 
 ## Loopback listener
 
-The NCC Caddy image also serves the built panel on `127.0.0.1:8081`; it does
-not run another web server. Set `CADDY_IMAGE` to a build of
-`ncc-server-caddy` to include those assets. The Compose installer sets
-`ADMIN_PANEL_PORT=8081` by default. Keep `CADDY_IMAGE` on the project image;
-a plain upstream Caddy image does not contain `/admin-static/`.
+Compose uses the NCC Caddy image by default. It serves the built panel on
+`127.0.0.1:8081`. Set `ADMIN_PANEL_PORT` to change the loopback port and
+`CADDY_IMAGE` to pin a build of `ncc-server-caddy`.
 
 Create an SSH tunnel from the workstation:
 

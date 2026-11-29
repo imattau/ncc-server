@@ -96,6 +96,45 @@ The certificate is issued in the background after saving. Check
 this on a host where another process owns ports 80/443 or the Caddy
 configuration.
 
+### Deploying nsites
+
+Open **Admin → Nsites** as the node operator or an NCC admin. Choose a
+built static site folder with `index.html` at its root and enter a site ID.
+Use the same ID for updates. Deployments use the node operator's Nostr identity,
+the node's publication relays, and the HTTPS Blossom servers configured with
+`NCC_NSITE_BLOSSOM_SERVERS` in `.env`. At least one of those servers must accept
+uploads from the operator key. The panel shows the resulting `nsite://` address
+and publication results. Choosing the same folder and metadata resumes an
+interrupted upload.
+
+To copy an existing site, enter its `nsite://npub…` root address or
+`nsite://npub…/site-id` named address and a destination site ID in
+**Import an existing nsite**. NCC Server looks for a signed manifest on the
+node's configured publication relays and verifies every file against its
+SHA-256 hash before staging it. Select **Republish under operator identity**
+on the staged copy. The republished manifest records the original nsite
+address in its source tag. Use a destination ID that already exists to
+prepare an update while the current version remains live.
+
+NCC Server checks installed imports for a newer signed source manifest on
+startup and about once an hour. Use **Check for updates** to check immediately.
+**Upgrade** copies and verifies the selected source revision, then republishes
+it under the operator identity. The existing deployment stays live until a
+relay acknowledges the replacement. The destination address and domain stay
+the same.
+
+To add a clearnet address, point the domain's A record at the node's public
+IPv4 address, remove any AAAA record that points elsewhere, and make TCP 80 and
+443 reachable by Caddy. Save the domain on the site's card and use **Check HTTPS**
+to check DNS and certificate readiness. Caddy gets and renews the certificate
+and proxies the domain to the local copy on loopback port 3018. Reserve that
+port for the sidecar. Removing the domain leaves the Nostr publication available.
+
+The local builds live under `nsites/` in `SIDECAR_DATA_DIR`, alongside the
+sidecar database that tracks active and pending revisions. Include both in
+backups. A build can contain up to 500 files, 25 MiB per file, and 100 MiB total,
+subject to a 64 KiB manifest limit.
+
 ## 1. Install and initialize the Compose bundle
 
 Clone the project on the VM. The examples use /opt/ncc-server; use the same

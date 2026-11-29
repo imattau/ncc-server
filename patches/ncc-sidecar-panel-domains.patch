@@ -1,6 +1,6 @@
 --- a/src/routes/panel-services.js
 +++ b/src/routes/panel-services.js
-@@ -23,9 +23,10 @@
+@@ -23,9 +23,13 @@
  import { nip19 } from 'nostr-tools';
 
  import { authorizePanelRequest } from '../panel-auth.js';
@@ -9,10 +9,13 @@
  import { runPublishCycle } from '../app.js';
  import { rotateServiceIdentity, serviceNpub } from '../service-identity.js';
 +import { normalizePublicDomain } from '../../caddy-sites.mjs';
++import { createNsites } from '../../nsites.mjs';
++import { fromNsec as decodeOperatorNsec } from 'ncc-06-js';
++import { finalizeEvent, getPublicKey, nip19 as nsiteNip19, SimplePool, verifyEvent } from 'nostr-tools';
 
  const AGENT_URL = (process.env.NCC_NODE_AGENT_URL || 'http://127.0.0.1:3010').replace(/\/+$/, '');
  const AGENT_TOKEN = process.env.NCC_NODE_AGENT_TOKEN || '';
-@@ -33,8 +34,12 @@
+@@ -33,8 +37,12 @@
  const COMPOSE_NAME = /^[a-z0-9][a-z0-9_-]{0,63}$/;
  const PROBE_TIMEOUT_MS = 3500;
  const AGENT_TIMEOUT_MS = 5000;
@@ -25,7 +28,7 @@
 
  /**
   * Compose services that back each standard NCC service. Custom services store
-@@ -691,6 +696,154 @@
+@@ -691,6 +699,207 @@
    };
  }
 
@@ -137,15 +140,56 @@
 +  return sites;
 +}
 +
-+function applyPublicDomains(domains) {
-+  return agentRequest('/v1/caddy/sites', {
-+    method: 'POST',
-+    body: {
-+      operatorPubkey: operatorPubkeyHex(),
-+      sites: buildPublicSites(domains),
-+    },
-+    timeoutMs: DOMAIN_AGENT_TIMEOUT_MS,
-+  });
++const nsites = createNsites({
++  root: process.env.NCC_NSITE_DATA_DIR || '/data/nsites',
++  nostr: { finalizeEvent, getPublicKey, npubEncode: nsiteNip19.npubEncode, decode: nsiteNip19.decode, verifyEvent },
++  queryEvents: async (relays, filter) => {
++    const pool = new SimplePool();
++    try {
++      return await pool.querySync(relays, filter, { maxWait: 5000 });
++    } finally {
++      pool.destroy();
++    }
++  },
++  getConfig, setConfig, getServices, addLog, authorize: authorizePanelRequest,
++  operatorKey: () => decodeOperatorNsec(getServices().find(({ type }) => type === 'sidecar')?.service_nsec),
++  blossomServers: (process.env.NCC_NSITE_BLOSSOM_SERVERS ?? 'https://blossom.ditto.pub,https://nostr.download,https://blossom.primal.net').split(',').map((url) => url.trim()),
++  publicIp: PUBLIC_IPV4,
++  applyDomains: (sites, commit) => applyPublicDomains(readPublicDomains(), sites, commit),
++});
++
++let applyingPublicDomains = false;
++
++async function applyPublicDomains(domains, nsiteTargets = nsites.sites(), commit) {
++  if (applyingPublicDomains) {
++    throw Object.assign(new Error('A public domain update is already in progress. Try again.'), { statusCode: 409 });
++  }
++  applyingPublicDomains = true;
++  try {
++    const sites = [...buildPublicSites(domains), ...nsiteTargets];
++    const names = new Set();
++    for (const { domain } of sites) {
++      if (names.has(domain)) {
++        throw Object.assign(new Error(`${domain} is already assigned`), { statusCode: 409 });
++      }
++      names.add(domain);
++    }
++    if (sites.length > MAX_PUBLIC_DOMAINS) {
++      throw Object.assign(new Error(`Use at most ${MAX_PUBLIC_DOMAINS} public domains`), { statusCode: 400 });
++    }
++    const result = await agentRequest('/v1/caddy/sites', {
++      method: 'POST',
++      body: { operatorPubkey: operatorPubkeyHex(), sites },
++      timeoutMs: DOMAIN_AGENT_TIMEOUT_MS,
++    });
++    commit?.();
++    return result;
++  } catch (error) {
++    if (!error.statusCode) error.statusCode = 503;
++    throw error;
++  } finally {
++    applyingPublicDomains = false;
++  }
 +}
 +
 +let publicDomainsReconciling = false;
@@ -178,9 +222,21 @@
 +}
 +
  export default async function panelServicesRoutes(server) {
++  await server.register(async (scope) => nsites.register(scope));
++  let nsiteOrigin;
++  let stopNsiteUpdateChecks;
++  server.addHook('onListen', async () => {
++    nsiteOrigin = nsites.startOrigin();
++    stopNsiteUpdateChecks = nsites.startUpdateChecks();
++  });
++  server.addHook('onClose', async () => {
++    stopNsiteUpdateChecks?.();
++    nsiteOrigin?.close();
++  });
++
    server.get('/ncc-api/services', async (request, reply) => {
      if (!authorizePanelRequest(request, reply)) return;
-@@ -712,6 +865,7 @@
+@@ -712,6 +921,7 @@
      }
 
      const probes = await Promise.all(services.map((service) => probe(targets.get(service.service_id))));
@@ -188,7 +244,7 @@
 
      const payload = services.map((service, index) => {
        const compose = composeServices(service);
-@@ -731,6 +885,7 @@
+@@ -731,6 +941,7 @@
          : null;
        const visibility = serviceVisibility(service);
        const dedicated = service.config?.service_identity === 'dedicated';
@@ -196,7 +252,7 @@
 
        return {
          serviceId: service.service_id,
-@@ -741,6 +896,9 @@
+@@ -741,6 +952,9 @@
          identity: dedicated ? 'dedicated' : 'shared',
          visibility: visibility.mode,
          recipients: visibility.npubs,
@@ -206,7 +262,7 @@
          composeServices: compose,
          probe: probeResult,
          container: containers.length
-@@ -761,7 +919,11 @@
+@@ -761,7 +975,11 @@
      });
 
      payload.sort((left, right) => left.serviceId.localeCompare(right.serviceId));
@@ -219,7 +275,7 @@
    });
 
    // Unauthenticated on purpose: the welcome page needs to know which service
-@@ -1369,4 +1531,108 @@
+@@ -1369,4 +1587,108 @@
        return reply.code(status).send({ error: message });
      }
    });
@@ -288,7 +344,11 @@
 +    }
 +
 +    try {
-+      await applyPublicDomains(domains);
++      await applyPublicDomains(domains, undefined, () => {
++        const appConfig = getConfig('app_config') || {};
++        appConfig[PUBLIC_DOMAINS_KEY] = domains;
++        setConfig('app_config', appConfig);
++      });
 +    } catch (error) {
 +      const message = error instanceof Error ? error.message : 'Caddy did not accept the domain';
 +      addLog('error', `Public domain update failed for ${service.name} from the NCC admin panel`, {
@@ -297,12 +357,8 @@
 +        error: message,
 +        changedBy: caller.pubkey,
 +      });
-+      return reply.code(503).send({ error: message });
++      return reply.code(error.statusCode || 503).send({ error: message });
 +    }
-+
-+    const appConfig = getConfig('app_config') || {};
-+    appConfig[PUBLIC_DOMAINS_KEY] = domains;
-+    setConfig('app_config', appConfig);
 +
 +    addLog('info', domain
 +      ? `Public domain set for ${service.name} from the NCC admin panel`

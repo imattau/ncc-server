@@ -54,6 +54,7 @@ services:
       # shown to the operator, and the backend Host header for services whose
       # existing Caddy listener pins it to the public address.
       PUBLIC_IPV4: "${PUBLIC_IPV4}"
+      NCC_NSITE_BLOSSOM_SERVERS: "${NCC_NSITE_BLOSSOM_SERVERS:-https://blossom.ditto.pub,https://nostr.download,https://blossom.primal.net}"
     depends_on:
       - tor
     restart: unless-stopped
@@ -392,7 +393,7 @@ services:
     logging: *bounded-logs
 
   caddy:
-    image: "${CADDY_IMAGE:-caddy:2.11.9-alpine}"
+    image: "${CADDY_IMAGE:-ghcr.io/imattau/ncc-server-caddy:latest}"
     network_mode: host
     group_add:
       - "${CADDY_GID}"

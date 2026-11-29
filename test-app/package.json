@@ -9,6 +9,7 @@
     "test": "npm i --silent && tsc --noEmit && eslint --cache && vitest run --reporter=dot --silent && vite build -l error && echo 'All tests passed!'"
   },
   "dependencies": {
+    "@noble/hashes": "^2.0.1",
     "@nostrify/nostrify": "^0.55.1",
     "@nostrify/react": "^0.6.8",
     "@radix-ui/react-toast": "^1.2.1",

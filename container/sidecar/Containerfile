@@ -110,6 +110,7 @@ COPY container/sidecar/node-agent.mjs /app/node-agent.mjs
 # Shared with the admin panel patch: validates and renders optional public
 # HTTPS front doors. The sidecar imports it from /app for domain validation.
 COPY container/sidecar/caddy-sites.mjs /app/caddy-sites.mjs
+COPY container/sidecar/nsites.mjs container/sidecar/nsite-import.mjs /app/
 # Pure validation and status shaping for the node-agent's upgrade control.
 COPY container/sidecar/upgrade-state.mjs /app/upgrade-state.mjs
 # Pure planning for the node-agent's unused-image clean-up.

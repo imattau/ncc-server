@@ -182,3 +182,14 @@ test('normalise: caps the number of domains', () => {
   }));
   assert.throws(() => normalizeCaddySites({ sites }), /at most/);
 });
+
+test('render: public nsite domains proxy only to the dedicated origin', () => {
+  const site = { serviceId: 'nsite-demo', domain: 'site.acme.com', target: { kind: 'nsite', id: 'demo' } };
+  const config = renderCaddySites({ sites: [site] });
+  assert.match(config, /https:\/\/site\.acme\.com/);
+  assert.match(config, /reverse_proxy 127\.0\.0\.1:3018/);
+  assert.match(config, /header_up X-NCC-Nsite demo/);
+  assert.doesNotMatch(config, /ncc_admin_api/);
+  assert.throws(() => renderCaddySites({ sites: [site, { ...site, serviceId: 'search' }] }), /duplicate public domain/);
+  assert.throws(() => renderCaddySites({ sites: [{ ...site, target: { kind: 'nsite', id: '../demo' } }] }), /invalid nsite id/);
+});
