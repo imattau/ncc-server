@@ -125,8 +125,10 @@ the same.
 
 To add a clearnet address, point the domain's A record at the node's public
 IPv4 address, remove any AAAA record that points elsewhere, and make TCP 80 and
-443 reachable by Caddy. Save the domain on the site's card and use **Check HTTPS**
-to check DNS and certificate readiness. Caddy gets and renews the certificate
+443 reachable by Caddy. Enter a domain when uploading or importing, or use
+**Add domain** or **Edit domain** in the site's row. A domain saved on a staged
+site activates after publication. Use **Check HTTPS** to check DNS and
+certificate readiness. Caddy gets and renews the certificate
 and proxies the domain to the local copy on loopback port 3018. Reserve that
 port for the sidecar. Removing the domain leaves the Nostr publication available.
 

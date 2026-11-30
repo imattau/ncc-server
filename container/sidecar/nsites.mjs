@@ -252,7 +252,12 @@ export function createNsites({
     const check = updates.get(id);
     return {
       update: active && check?.revision === active.revision ? check.result : null,
-      id, domain: domain || null, active: active && {
+      id,
+      domain: domain || null,
+      publishing: jobs.has(id),
+      pendingDomain: draft?.domain ?? record.pendingDomain,
+      domainError: record.domainError,
+      active: active && {
         title: active.title, address: active.address, eventId: active.eventId,
         createdAt: active.createdAt, publishedBy: active.publishedBy,
         blossom: active.blossom, relays: active.relays, importedFrom: active.importedFrom,
@@ -355,6 +360,26 @@ export function createNsites({
     };
   }
 
+  function parseDomain(value, optional = false) {
+    if (optional && (value === undefined || value === '')) return undefined;
+    if (value === '') return null;
+    const domain = normalizePublicDomain(value);
+    if (!domain) fail('Enter a public DNS name without a scheme or path');
+    return domain;
+  }
+
+  async function assignDomain(id, domain, actor) {
+    const domains = Object.fromEntries(sites().map((site) => [site.target.id, site.domain]));
+    if (domain) domains[id] = domain;
+    else delete domains[id];
+    await applyDomains(sites(domains), () => {
+      const record = get(id);
+      const draft = record.draft && { ...record.draft, domain: undefined };
+      save(id, { ...record, domain, draft, pendingDomain: undefined, domainError: undefined });
+    });
+    addLog('info', 'Nsite domain changed', { id, domain, actor });
+  }
+
   function stageTarget(id) {
     if (!SITE_ID.test(id)) fail('Use 1–13 lowercase letters, digits or dashes, ending in a letter or digit');
     if (jobs.has(id)) fail('Publication is in progress', 409);
@@ -381,7 +406,7 @@ export function createNsites({
     return { revision, signed: false };
   }
 
-  async function stageImport(id, sourceAddress, actor, selectedManifest) {
+  async function stageImport(id, sourceAddress, actor, selectedManifest, domain) {
     const source = parseNsiteAddress(sourceAddress, nostr.decode);
     if (source.id === id && source.pubkey === getPublicKey(operatorKey())) {
       fail('Source and destination are the same nsite', 409);
@@ -418,7 +443,7 @@ export function createNsites({
         }
         build.metadata.source = source.address;
         const importedFrom = { address: source.address, eventId: manifest.eventId, createdAt: manifest.createdAt };
-        return { ...build, importedFrom };
+        return { ...build, importedFrom, domain };
       });
     } finally {
       importsInFlight--;
@@ -482,11 +507,19 @@ export function createNsites({
         eventId: draft.event.id, createdAt: draft.event.created_at, publishedBy: actor,
         blossom: draft.blossom, relays: draft.relays, importedFrom: draft.importedFrom,
       };
-      save(id, { ...get(id), active, draft: null });
+      save(id, { ...get(id), active, draft: null, pendingDomain: draft.domain ?? get(id).pendingDomain });
     } catch (error) {
       draft.error = String(error.message).slice(0, 500);
       persistDraft();
       return;
+    }
+    const pendingDomain = get(id).pendingDomain;
+    if (pendingDomain) {
+      try {
+        await assignDomain(id, pendingDomain, actor);
+      } catch (error) {
+        save(id, { ...get(id), domainError: String(error.message).slice(0, 500) });
+      }
     }
     if (record.active) await rm(revisionPath(id, record.active.revision), { recursive: true, force: true }).catch(() => {});
     addLog('info', 'Nsite published', { id, eventId: active.eventId, actor });
@@ -533,12 +566,16 @@ export function createNsites({
     route('PUT', '/:id/stage', ({ id }, body, actor) => locked(id, async () => {
       const old = stageTarget(id).draft;
       const build = validateBuild(body);
+      const domain = parseDomain(body.domain, true);
       if (old && JSON.stringify(build) === JSON.stringify({ files: old.files, metadata: old.metadata })) {
+        if (domain !== undefined && old.domain !== domain) {
+          save(id, { ...get(id), draft: { ...old, domain } });
+        }
         return { revision: old.revision, signed: Boolean(old.event) };
       }
-      return stageRevision(id, actor, () => build);
+      return stageRevision(id, actor, () => ({ ...build, domain }));
     }));
-    route('POST', '/:id/import', ({ id }, body, actor) => locked(id, () => stageImport(id, body.address, actor)));
+    route('POST', '/:id/import', ({ id }, body, actor) => locked(id, () => stageImport(id, body.address, actor, undefined, parseDomain(body.domain, true))));
     route('PUT', '/:id/chunk', ({ id }, body) => locked(id, async () => {
       const { draft } = get(id);
       if (!draft || draft.revision !== body.revision || jobs.has(id) || draft.event) fail('Upload revision is unavailable', 409);
@@ -581,14 +618,14 @@ export function createNsites({
     }));
     route('PUT', '/:id/domain', ({ id }, body, actor) => locked(id, async () => {
       const record = get(id);
-      if (!record.active) fail('Publish the site before assigning a domain', 409);
-      const domain = body.domain === '' ? null : normalizePublicDomain(body.domain);
-      if (domain === null && body.domain !== '') fail('Enter a public DNS name without a scheme or path');
-      const domains = Object.fromEntries(sites().map((site) => [site.target.id, site.domain]));
-      if (domain) domains[id] = domain;
-      else delete domains[id];
-      await applyDomains(sites(domains), () => save(id, { ...get(id), domain }));
-      addLog('info', 'Nsite domain changed', { id, domain, actor });
+      if (jobs.has(id)) fail('Wait for publication to finish before changing the domain', 409);
+      const domain = parseDomain(body.domain);
+      if (!record.active) {
+        if (!record.draft) fail('Stage a build before assigning a domain', 409);
+        save(id, { ...record, draft: { ...record.draft, domain: domain ?? undefined } });
+        return { domain: null, pendingDomain: domain };
+      }
+      await assignDomain(id, domain, actor);
       return { domain };
     }));
   }

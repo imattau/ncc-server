@@ -116,7 +116,7 @@ async function fixture(t, overrides = {}) {
     async function idle() {
       for (let i = 0; i < 100; i++) {
         const { body } = await call('GET', '');
-        if (body.sites[0]?.draft?.status !== 'publishing') return body.sites[0];
+        if (!body.sites[0]?.publishing) return body.sites[0];
         await delay(10);
       }
       assert.fail('Publication did not settle');
@@ -133,7 +133,7 @@ async function fixture(t, overrides = {}) {
 test('resumes chunks, verifies body binding, retries the signed event after restart and activates it', async (t) => {
   const state = await fixture(t);
   let app = state.start();
-  const build = { title: 'Test site', files: [file('/index.html', 'hello'), file('/guide/index.html', 'docs')] };
+  const build = { title: 'Test site', domain: 'build.acme.com', files: [file('/index.html', 'hello'), file('/guide/index.html', 'docs')] };
   assert.equal((await app.call('PUT', '/:id/stage', build, { caller: null })).status, 403);
   assert.equal((await app.call('PUT', '/:id/stage', build, { tamper: true })).status, 401);
 
@@ -154,6 +154,8 @@ test('resumes chunks, verifies body binding, retries the signed event after rest
   await app.call('POST', '/:id/publish', { revision });
   const failed = await app.idle();
   assert.equal(failed.active, undefined);
+  assert.equal(failed.domain, null);
+  assert.equal(failed.pendingDomain, 'build.acme.com');
   assert.equal(failed.draft.blossom.filter(({ ok }) => ok).length, 1);
   assert.equal(failed.draft.status, 'retryable');
   assert.match(failed.draft.error, /acknowledged/);
@@ -162,6 +164,7 @@ test('resumes chunks, verifies body binding, retries the signed event after rest
   state.setAccepted(true);
   await app.call('POST', '/:id/publish', { revision });
   const live = await app.idle();
+  assert.equal(live.domain, 'build.acme.com');
   const [first, retry] = state.events;
   assert.deepEqual(first, retry);
   assert.equal(retry.pubkey, operatorKey);
@@ -264,7 +267,7 @@ test('copies a verified site, preserves the prior draft after failure and republ
     },
   });
   const app = state.start();
-  const importSite = (options) => app.call('POST', '/:id/import', { address: originalSite }, options);
+  const importSite = (options) => app.call('POST', '/:id/import', { address: originalSite, domain: 'import.acme.com' }, options);
   assert.equal((await importSite({ tamper: true })).status, 401);
   assert.equal((await app.call('POST', '/:id/import', { address: 'https://acme.com' })).status, 400);
   const imported = await importSite();
@@ -274,12 +277,23 @@ test('copies a verified site, preserves the prior draft after failure and republ
   assert.equal(staged.draft.importedFrom.eventId, event.id);
   assert.equal(state.events.length, 0);
   assert.equal(staged.active, undefined);
+  assert.equal(staged.pendingDomain, 'import.acme.com');
+  assert.deepEqual(app.sites(), []);
+  assert.equal((await app.call('PUT', '/:id/domain', { domain: 'Later.ACME.com' })).body.pendingDomain, 'later.acme.com');
 
   corrupt = true;
   assert.equal((await importSite()).status, 422);
   assert.equal((await app.idle()).draft.revision, imported.body.revision);
+  state.setDomainError(new Error('Caddy reload failed'));
   await app.call('POST', '/:id/publish', { revision: imported.body.revision });
   const published = await app.idle();
+  assert.equal(published.domain, null);
+  assert.equal(published.pendingDomain, 'later.acme.com');
+  assert.match(published.domainError, /reload failed/);
+  state.setDomainError(null);
+  assert.equal((await app.call('PUT', '/:id/domain', { domain: 'later.acme.com' })).body.domain, 'later.acme.com');
+  assert.equal((await app.idle()).pendingDomain, undefined);
+  assert.equal((await app.idle()).domainError, undefined);
   assert.deepEqual(published.active.importedFrom, staged.draft.importedFrom);
   assert.equal(published.active.title, 'Original site');
   assert.deepEqual(state.events[0].tags.find(([type]) => type === 'source'), ['source', originalSite]);

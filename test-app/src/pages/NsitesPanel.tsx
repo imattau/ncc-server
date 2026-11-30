@@ -26,6 +26,9 @@ type NsiteUpdate =
 interface Nsite {
   id: string;
   domain: string | null;
+  publishing?: boolean;
+  pendingDomain?: string | null;
+  domainError?: string;
   update?: NsiteUpdate | null;
   active?: RevisionResult & { title?: string; address: string };
   draft?: RevisionResult & { revision: string; status: 'staging' | 'publishing' | 'retryable'; error?: string };
@@ -85,6 +88,8 @@ export function NsitesPanel({ apiBase, signer }: Props) {
   const [siteId, setSiteId] = useState('');
   const [importAddress, setImportAddress] = useState('');
   const [importId, setImportId] = useState('');
+  const [importDomain, setImportDomain] = useState('');
+  const [buildDomain, setBuildDomain] = useState('');
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [source, setSource] = useState('');
@@ -130,7 +135,7 @@ export function NsitesPanel({ apiBase, signer }: Props) {
     return () => { active = false; };
   }, [load, update]);
 
-  const publishing = sites.some(({ draft }) => draft?.status === 'publishing');
+  const publishing = sites.some((site) => site.publishing || site.draft?.status === 'publishing');
   useEffect(() => {
     if (!publishing) return;
     // Schedule the next poll after the current one settles, including slow signers.
@@ -187,7 +192,7 @@ export function NsitesPanel({ apiBase, signer }: Props) {
       for (const { path, file } of entries) manifest.push({ path, size: file.size, hash: await hash(file) });
       const path = '/' + id;
       const { revision, signed } = await request<{ revision: string; signed: boolean }>(
-        'PUT', path + '/stage', { title, description, source, files: manifest },
+        'PUT', path + '/stage', { title, description, source, files: manifest, domain: buildDomain.trim() },
       );
       for (const [index, { file }] of (signed ? [] : entries).entries()) {
         setProgress(`Uploading file ${index + 1} of ${entries.length}…`);
@@ -207,7 +212,7 @@ export function NsitesPanel({ apiBase, signer }: Props) {
       const id = importId.trim();
       if (!SITE_ID.test(id)) throw new Error('Use 1–13 lowercase letters, digits or dashes, ending in a letter or digit.');
       setProgress('Resolving the manifest and verifying the source files…');
-      await request('POST', `/${id}/import`, { address: importAddress.trim() });
+      await request('POST', `/${id}/import`, { address: importAddress.trim(), domain: importDomain.trim() });
     });
   }
 
@@ -231,8 +236,12 @@ export function NsitesPanel({ apiBase, signer }: Props) {
 
   function saveDomain(id: string, domain: string) {
     void run(async () => {
-      const result = await request<{ domain: string | null }>('PUT', `/${id}/domain`, { domain });
-      setDomainDrafts((previous) => ({ ...previous, [id]: result.domain ?? '' }));
+      await request('PUT', `/${id}/domain`, { domain });
+      setDomainDrafts((previous) => {
+        const next = { ...previous };
+        delete next[id];
+        return next;
+      });
       setDomainStatuses((previous) => ({ ...previous, [id]: '' }));
     });
   }
@@ -258,7 +267,7 @@ export function NsitesPanel({ apiBase, signer }: Props) {
             <div className="nsite-row nsite-row-head" aria-hidden="true">
               <span>Site</span><span>Public domain</span><span>Status</span><span>Actions</span>
             </div>
-            {sites.map(({ id, active, draft, domain, update }) => {
+            {sites.map(({ id, active, draft, domain, pendingDomain, domainError, update, publishing: sitePublishing }) => {
               const expanded = expandedSite === id;
               const detailsId = `nsite-details-${id}`;
               const updateEventId = update?.status === 'available' ? update.eventId : null;
@@ -276,6 +285,7 @@ export function NsitesPanel({ apiBase, signer }: Props) {
                     </div>
                     <div className="nsite-row-domain">
                       {domain ? <a href={`https://${domain}/`} target="_blank" rel="noreferrer">{domain}</a> : <span>No domain</span>}
+                      {pendingDomain && <small>Pending: {pendingDomain}</small>}
                       {domain && <small>{DOMAIN_LABELS[domainStatuses[id]] ?? 'HTTPS status unchecked'}</small>}
                     </div>
                     <div className="nsite-row-status" role="status">
@@ -283,7 +293,7 @@ export function NsitesPanel({ apiBase, signer }: Props) {
                       {update?.status === 'current' && <span>Up to date</span>}
                       {update?.status === 'unavailable' && <span>Source check unavailable</span>}
                       {!update && active && <span>{active.importedFrom ? 'Source check pending' : 'Published'}</span>}
-                      {draft?.status === 'publishing' && <span>Publishing…</span>}
+                      {(sitePublishing || draft?.status === 'publishing') && <span>{draft ? 'Publishing…' : 'Applying domain…'}</span>}
                       {draft?.status === 'retryable' && <span>Publication failed</span>}
                       {draft?.status === 'staging' && <span>{draft.importedFrom ? 'Copy staged' : 'Upload staged'}</span>}
                     </div>
@@ -304,7 +314,7 @@ export function NsitesPanel({ apiBase, signer }: Props) {
                         </button>
                       )}
                       <button type="button" className="button-secondary" aria-expanded={expanded}
-                        aria-controls={detailsId} onClick={() => setExpandedSite(expanded ? null : id)}>Details</button>
+                        aria-controls={detailsId} onClick={() => setExpandedSite(expanded ? null : id)}>{expanded ? 'Close details' : domain ? 'Edit domain' : 'Add domain'}</button>
                     </div>
                   </div>
                   <div id={detailsId} className="nsite-row-details" hidden={!expanded}>
@@ -315,25 +325,25 @@ export function NsitesPanel({ apiBase, signer }: Props) {
                         {update?.status === 'unavailable' && <p>{update.message}</p>}
                         {update && <p>Last checked {new Date(update.checkedAt).toLocaleString()}.</p>}
                         <Reports result={active} />
-                        <form className="nsite-form" onSubmit={(event) => {
-                          event.preventDefault();
-                          saveDomain(id, domainDrafts[id] ?? domain ?? '');
-                        }}>
-                          <label>Public domain<input value={domainDrafts[id] ?? domain ?? ''} onChange={(event) => {
-                            const value = event.target.value;
-                            setDomainDrafts((previous) => ({ ...previous, [id]: value }));
-                          }} placeholder="site.yourdomain.com" required /></label>
-                          <p>Point the domain’s A record to {publicIp || 'this server’s public IP'} and make TCP 80 and 443 reachable. Caddy issues and renews the certificate.</p>
-                          <div className="nsite-actions">
-                            <button className="button-secondary" disabled={busy}>Save domain</button>
-                            {domain && <>
-                              <button className="button-secondary" type="button" disabled={busy} onClick={() => checkDomain(id)}>Check HTTPS</button>
-                              <button className="button-secondary" type="button" disabled={busy} onClick={() => saveDomain(id, '')}>Remove domain</button>
-                            </>}
-                          </div>
-                        </form>
                       </>
                     )}
+                    <form className="nsite-form" onSubmit={(event) => {
+                      event.preventDefault();
+                      saveDomain(id, (domainDrafts[id] ?? pendingDomain ?? domain ?? '').trim());
+                    }}>
+                      <label>Public domain<input value={domainDrafts[id] ?? pendingDomain ?? domain ?? ''} onChange={(event) => {
+                        const value = event.target.value;
+                        setDomainDrafts((previous) => ({ ...previous, [id]: value }));
+                      }} placeholder="site.yourdomain.com" required /></label>
+                      <p>{!active && 'The domain activates after publication. '}Point the domain’s A record to {publicIp || 'this server’s public IP'} and make TCP 80 and 443 reachable. Caddy issues and renews the certificate.</p>
+                      <div className="nsite-actions">
+                        <button className="button-secondary" disabled={busy || sitePublishing || draft?.status === 'publishing'}>Save domain</button>
+                        {(domain || pendingDomain) && <>
+                          {domain && <button className="button-secondary" type="button" disabled={busy} onClick={() => checkDomain(id)}>Check HTTPS</button>}
+                          <button className="button-secondary" type="button" disabled={busy || sitePublishing || draft?.status === 'publishing'} onClick={() => saveDomain(id, '')}>Remove domain</button>
+                        </>}
+                      </div>
+                    </form>
                     {draft && (
                       <div className="nsite-form">
                         {draft.importedFrom && <p className="nsite-event">Staged copy of <code>{draft.importedFrom.address}</code></p>}
@@ -342,6 +352,7 @@ export function NsitesPanel({ apiBase, signer }: Props) {
                       </div>
                     )}
                   </div>
+                  {domainError && <p className="nsite-row-error" role="alert">Could not apply the public domain. {domainError}</p>}
                   {draft?.error && <p className="nsite-row-error" role="alert">{draft.error}</p>}
                 </article>
               );
@@ -356,6 +367,8 @@ export function NsitesPanel({ apiBase, signer }: Props) {
           <label>Title<input value={title} onChange={(event) => setTitle(event.target.value)} maxLength={1000} /></label>
           <label>Description<input value={description} onChange={(event) => setDescription(event.target.value)} maxLength={1000} /></label>
           <label>Source URL<input type="url" value={source} onChange={(event) => setSource(event.target.value)} maxLength={1000} /></label>
+          <label>Public domain (optional)<input value={buildDomain} onChange={(event) => setBuildDomain(event.target.value)}
+            placeholder="site.yourdomain.com" /></label>
           <label>Built site folder<input type="file" multiple {...DIRECTORY_INPUT} onChange={chooseFolder} required /></label>
           <p>Use the same site ID to update a deployment. Publishing makes the build public.</p>
           <button className="button-primary" disabled={busy}>Upload and publish</button>
@@ -368,6 +381,8 @@ export function NsitesPanel({ apiBase, signer }: Props) {
             placeholder="nsite://npub…/site-id" required maxLength={160} /></label>
           <label>Destination site ID<input value={importId} onChange={(event) => setImportId(event.target.value)}
             required maxLength={13} /></label>
+          <label>Public domain (optional)<input value={importDomain} onChange={(event) => setImportDomain(event.target.value)}
+            placeholder="site.yourdomain.com" /></label>
           <p>Copy a site you have permission to republish. Use an existing destination ID to stage an update.</p>
           <button className="button-primary" disabled={busy}>Copy to server</button>
         </form>
