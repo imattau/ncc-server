@@ -7,10 +7,13 @@ The canonical repository is on GitHub. A signed NIP-34 copy is published to
 nostr://npub1khf5amw8mrupe649a5mhkk3d2d8wjj06urz6kwawpftk4f68tjlstdmd3q/relay.ngit.dev/ncc-server
 ```
 
+GitHub remains the publishing source; commits made on the mirror are merged back
+into `main` hourly (see [Pulling changes from the mirror](#pulling-changes-from-the-mirror)).
+
 Browse it at
 [gitworkshop.dev](https://gitworkshop.dev/npub1khf5amw8mrupe649a5mhkk3d2d8wjj06urz6kwawpftk4f68tjlstdmd3q/relay.ngit.dev/ncc-server).
 
-## How it stays in sync
+## Pushing changes to the mirror
 
 `.github/workflows/nostr-mirror.yml` runs on every push to `main`, every `v*` tag, and
 on demand. It:
@@ -24,6 +27,25 @@ on demand. It:
 The push updates the signed kind 30618 repository state and lets the GRASP servers
 (`relay.ngit.dev`, `git.shakespeare.diy`, `git.nostrHub.io`) serve the same commits. A
 normal ngit push already updates the servers; no separate `ngit sync` is needed.
+
+## Pulling changes from the mirror
+
+`.github/workflows/ngit-pull.yml` runs hourly and on demand. It fetches the
+GRASP-hosted copy at
+`https://relay.ngit.dev/npub1khf5amw8mrupe649a5mhkk3d2d8wjj06urz6kwawpftk4f68tjlstdmd3q/ncc-server.git`
+and, if that has commits `main` does not, merges them on the `ngit-pull` branch,
+opens a pull request and merges it with a merge commit. A conflicting merge
+fails the run without pushing anything; resolve it locally:
+
+```bash
+git fetch https://relay.ngit.dev/npub1khf5amw8mrupe649a5mhkk3d2d8wjj06urz6kwawpftk4f68tjlstdmd3q/ncc-server.git main
+git merge FETCH_HEAD
+```
+
+No secret is needed: the mirror is a plain git server, so reading it needs no
+key and no `ngit` install. Set the repository variable `NGIT_REPOSITORY_URL` if
+the repository moves. If branch protection blocks the bot's merge, the pull
+request stays open for a maintainer.
 
 ## Required secret
 
@@ -59,6 +81,7 @@ upload them to Blossom.
 
 ```bash
 gh workflow run nostr-mirror.yml --repo imattau/ncc-server
+gh workflow run ngit-pull.yml --repo imattau/ncc-server
 ```
 
 Check the run summary for the mirrored commit and the count of version tags.
