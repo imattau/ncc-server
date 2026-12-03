@@ -7,16 +7,22 @@ on:
       - 'templates/**'
       - 'examples/**'
       - 'tests/**'
+      - 'container/blossom/**'
+      - 'compose.yaml'
       - 'docs/build-a-service.md'
       - '.github/workflows/build-service-image.yml'
+      - '.github/workflows/test-services.yml'
   pull_request:
     paths:
       - 'scripts/**'
       - 'templates/**'
       - 'examples/**'
       - 'tests/**'
+      - 'container/blossom/**'
+      - 'compose.yaml'
       - 'docs/build-a-service.md'
       - '.github/workflows/build-service-image.yml'
+      - '.github/workflows/test-services.yml'
 
 permissions:
   contents: read
@@ -30,6 +36,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+
+      - name: Install Python test runner
+        run: python3 -m pip install --disable-pip-version-check pytest
 
       - name: Python service tooling tests
         run: |
