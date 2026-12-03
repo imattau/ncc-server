@@ -1814,7 +1814,7 @@ async function handleUpdateServiceConfig(request, response, serviceId, url) {
     return;
   }
 
-  const containers = await listContainers();
+  const containers = await projectContainers();
   const helperImage = containers.find((c) => c.service === 'node-agent')?.imageId
     || containers.find((c) => c.service === 'sidecar')?.imageId
     || null;
