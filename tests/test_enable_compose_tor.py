@@ -28,7 +28,7 @@ class EnableComposeTorTests(unittest.TestCase):
                 'state': {},
             }
             for index, service_id in enumerate(
-                ('web', 'relay', 'npanel', 'ditto', 'search', 'admin', 'addr'), start=2)
+                ('web', 'relay', 'blossom', 'ditto', 'search', 'admin', 'addr'), start=2)
         }
         self.republished = 0
 
@@ -55,7 +55,7 @@ class EnableComposeTorTests(unittest.TestCase):
     def test_every_service_gets_a_target_and_addr_reuses_the_web_onion(self):
         env = {
             'CONTENT_PORT': '8080',
-            'TOR_NPANEL_PORT': '18045',
+            'TOR_BLOSSOM_PORT': '18045',
             'TOR_DITTO_WEB_PORT': '18046',
             'TOR_SEARCH_PORT': '18047',
             'TOR_ADMIN_PORT': '18048',
@@ -73,7 +73,7 @@ class EnableComposeTorTests(unittest.TestCase):
         expected_ports = {
             'web': 8080,
             'relay': 13131,
-            'npanel': 18045,
+            'blossom': 18045,
             'ditto': 18046,
             'search': 18047,
             'admin': 18048,

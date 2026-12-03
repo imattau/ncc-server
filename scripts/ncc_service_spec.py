@@ -29,7 +29,7 @@ DIGEST_RE = re.compile(r'^sha256:[0-9a-f]{64}$')
 # Service IDs the bundle already owns, plus names that would collide with a
 # Compose service or the sidecar's own records.
 RESERVED_SERVICE_IDS = {
-    'web', 'addr', 'admin', 'relay', 'npanel', 'ditto', 'search',
+    'web', 'addr', 'admin', 'relay', 'blossom', 'ditto', 'search',
     'sidecar', 'manager', 'tor', 'caddy', 'opensearch', 'npack',
 }
 
@@ -40,7 +40,7 @@ PUBLIC_TLS_PORTS = {8443, 8444, 8445, 8446, 8447, 8448}
 # ports on all interfaces, so a service may not claim one of these publicly
 # either, even though the owning process listens on loopback only.
 INTERNAL_PORTS = {
-    3000, 3010, 3200, 3201, 3220, 3230, 8081, 9050, 9051, 9200, 13131,
+    3000, 3010, 3220, 3230, 3240, 8081, 9050, 9051, 9200, 13131,
     18045, 18046, 18047, 18048,
 }
 

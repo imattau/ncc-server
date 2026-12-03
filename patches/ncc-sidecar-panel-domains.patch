@@ -77,10 +77,10 @@
 +        target: { kind: 'proxy', dial: '127.0.0.1:13131', body: 'small', realIp: true },
 +        reason: null,
 +      };
-+    case 'npanel':
++    case 'blossom':
 +      return {
-+        target: null,
-+        reason: 'npanel routes its dashboard and NIP-98 origin by one dashboard_host. A public domain here would break its existing address; configure npanel itself instead.',
++        target: { kind: 'blossom', dial: '127.0.0.1:3240', body: 'blossom' },
++        reason: null,
 +      };
 +    case 'ditto':
 +      return PUBLIC_IPV4

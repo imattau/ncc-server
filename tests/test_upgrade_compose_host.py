@@ -60,7 +60,8 @@ class PinTests(unittest.TestCase):
         lines = [
             'SIDECAR_IMAGE=ghcr.io/imattau/ncc-server-sidecar:0.2.12',
             'RELAY_IMAGE="ghcr.io/imattau/ncc-server-relay:latest"',
-            'NPANEL_IMAGE=ghcr.io/myfork/npanel:latest',
+            'BLOSSOM_IMAGE=ghcr.io/imattau/ncc-server-blossom:0.2.12',
+            'DITTO_WEB_IMAGE=ghcr.io/myfork/ditto:latest',
             'SEARCH_IMAGE=ghcr.io/imattau/ncc-server-search@sha256:' + 'a' * 64,
             '# CADDY_IMAGE=ghcr.io/imattau/ncc-server-caddy:latest',
         ]
@@ -68,12 +69,14 @@ class PinTests(unittest.TestCase):
 
         self.assertIn('SIDECAR_IMAGE=ghcr.io/imattau/ncc-server-sidecar:0.2.13', pinned)
         self.assertIn('RELAY_IMAGE="ghcr.io/imattau/ncc-server-relay:0.2.13"', pinned)
-        self.assertIn('NPANEL_IMAGE=ghcr.io/myfork/npanel:latest', pinned)
+        self.assertIn('BLOSSOM_IMAGE=ghcr.io/imattau/ncc-server-blossom:0.2.13', pinned)
+        self.assertIn('DITTO_WEB_IMAGE=ghcr.io/myfork/ditto:latest', pinned)
         self.assertIn('SEARCH_IMAGE=ghcr.io/imattau/ncc-server-search@sha256:' + 'a' * 64, pinned)
         self.assertIn('CADDY_IMAGE=ghcr.io/imattau/ncc-server-caddy:0.2.13', pinned)
         self.assertIn('SIDECAR_IMAGE', updated)
+        self.assertIn('BLOSSOM_IMAGE', updated)
         self.assertIn('CADDY_IMAGE', updated)
-        self.assertIn('NPANEL_IMAGE', skipped)
+        self.assertIn('DITTO_WEB_IMAGE', skipped)
         self.assertIn('SEARCH_IMAGE', skipped)
         # Missing standard values are added with the release tag.
         self.assertTrue(any(line.startswith('TOR_IMAGE=ghcr.io/imattau/ncc-server-tor:0.2.13') for line in pinned))
@@ -95,7 +98,7 @@ class ReleaseImageTests(unittest.TestCase):
     def test_only_release_owned_images_are_checked(self):
         lines = [
             'SIDECAR_IMAGE=ghcr.io/imattau/ncc-server-sidecar:0.2.12',
-            'NPANEL_IMAGE=ghcr.io/myfork/npanel:latest',
+            'DITTO_WEB_IMAGE=ghcr.io/myfork/ditto:latest',
             'SEARCH_IMAGE=ghcr.io/imattau/ncc-server-search@sha256:' + 'a' * 64,
             '# CADDY_IMAGE=ghcr.io/imattau/ncc-server-caddy:latest',
         ]
@@ -103,9 +106,10 @@ class ReleaseImageTests(unittest.TestCase):
         refs = UPGRADE.image_refs_to_pin(pinned, '0.2.13')
 
         self.assertIn('ghcr.io/imattau/ncc-server-sidecar:0.2.13', refs)
+        self.assertIn('ghcr.io/imattau/ncc-server-blossom:0.2.13', refs)
         self.assertIn('ghcr.io/imattau/ncc-server-caddy:0.2.13', refs)
         self.assertIn('ghcr.io/imattau/ncc-server-tor:0.2.13', refs)
-        self.assertNotIn('ghcr.io/myfork/npanel:latest', refs)
+        self.assertNotIn('ghcr.io/myfork/ditto:latest', refs)
         self.assertFalse(any('@sha256:' in ref for ref in refs))
 
     def test_a_missing_image_fails_with_one_clear_error(self):

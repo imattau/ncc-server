@@ -83,9 +83,9 @@ class VisibilityTests(unittest.TestCase):
         self.assertEqual(config['port'], 8447)
 
     def test_env_private_forces_a_new_service_private(self):
-        PROVISION.VISIBILITY_POLICY['private_services'] = {'npanel'}
+        PROVISION.VISIBILITY_POLICY['private_services'] = {'blossom'}
         config = PROVISION.visible_config(
-            {'service_mode': 'public', 'ncc05_recipients': []}, None, 'npanel')
+            {'service_mode': 'public', 'ncc05_recipients': []}, None, 'blossom')
         self.assertEqual(config['service_mode'], 'private')
         self.assertEqual(config['ncc05_recipients'], ['11' * 32])
 

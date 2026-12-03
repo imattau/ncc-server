@@ -1,7 +1,7 @@
 """Tor settings shared by first-run provisioning and the Tor migration.
 
 Every public NCC service gets its own onion service. Tor's ADD_ONION maps
-onion port 80 to one loopback HTTP target per service, so the relay, Npanel,
+onion port 80 to one loopback HTTP target per service, so the relay, Blossom,
 Ditto Web, ncc-search and the admin panel each publish a distinct onion
 endpoint in their own NCC-05 locator.
 
@@ -16,7 +16,7 @@ TOR_CONTROL_PORT = 9051
 RELAY_LOCAL_PORT = 13131
 
 DEFAULT_TARGET_PORTS = {
-    'npanel': 18045,
+    'blossom': 18045,
     'ditto': 18046,
     'search': 18047,
     'admin': 18048,
@@ -26,7 +26,7 @@ DEFAULT_TARGET_PORTS = {
 def target_ports(env):
     """Loopback HTTP ports Caddy exposes for each onion service."""
     return {
-        'npanel': int(env.get('TOR_NPANEL_PORT', DEFAULT_TARGET_PORTS['npanel'])),
+        'blossom': int(env.get('TOR_BLOSSOM_PORT', DEFAULT_TARGET_PORTS['blossom'])),
         'ditto': int(env.get('TOR_DITTO_WEB_PORT', DEFAULT_TARGET_PORTS['ditto'])),
         'search': int(env.get('TOR_SEARCH_PORT', DEFAULT_TARGET_PORTS['search'])),
         'admin': int(env.get('TOR_ADMIN_PORT', DEFAULT_TARGET_PORTS['admin'])),

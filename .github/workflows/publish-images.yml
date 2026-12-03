@@ -16,6 +16,7 @@ on:
           - tor
           - sidecar
           - relay
+          - blossom
           - npanel
           - ditto-web
           - search
@@ -72,6 +73,16 @@ jobs:
             context: https://gitlab.com/soapbox-pub/ditto-relay.git#e8974053dcf99ac952d1951deaffec105aeb08f1
             file: Dockerfile
             build_args: ''
+          - component: blossom
+            image: ncc-server-blossom
+            context: .
+            file: container/blossom/Containerfile
+            build_args: |
+              BLOSSOM_BASE_IMAGE=ghcr.io/hzrd149/blossom-server:6.5.0
+              BLOSSOM_UID=998
+              BLOSSOM_GID=998
+          # Kept published for operators who still want npanel, but it is no
+          # longer part of the default Compose bundle.
           - component: npanel
             image: ncc-server-npanel
             context: https://github.com/imattau/npanel.git#19c41cf01cf4f82f548f38a6869af6a2dd51e824

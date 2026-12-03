@@ -81,7 +81,7 @@ const CADDY_RELOAD_TIMEOUT_MS = 20_000;
  * `make service-install`.
  */
 const UPDATEABLE_SERVICES = new Set([
-  'caddy', 'ditto-web', 'node-agent', 'npanel', 'npack', 'opensearch',
+  'blossom', 'caddy', 'ditto-web', 'node-agent', 'npack', 'opensearch',
   'relay', 'search', 'search-crawler', 'search-ui', 'sidecar', 'tor',
 ]);
 

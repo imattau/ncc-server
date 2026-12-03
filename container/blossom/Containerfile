@@ -1,0 +1,30 @@
+ARG BLOSSOM_BASE_IMAGE=ghcr.io/hzrd149/blossom-server:6.5.0
+FROM ${BLOSSOM_BASE_IMAGE}
+
+# The upstream image runs as root. Keep the same Deno install, but give the
+# server a fixed non-root account and writable state under /data.
+ARG BLOSSOM_UID=998
+ARG BLOSSOM_GID=998
+
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends passwd \
+  && rm -rf /var/lib/apt/lists/* \
+  && groupadd --gid "$BLOSSOM_GID" blossom \
+  && useradd --uid "$BLOSSOM_UID" --gid "$BLOSSOM_GID" \
+       --home-dir /data --shell /usr/sbin/nologin blossom \
+  && mkdir -p /data \
+  && chown -R "$BLOSSOM_UID:$BLOSSOM_GID" /data /deno-dir
+
+COPY container/blossom/entrypoint.sh /usr/local/bin/ncc-blossom-entrypoint
+RUN chmod 0755 /usr/local/bin/ncc-blossom-entrypoint
+
+# The root filesystem is read-only at runtime. Keep Deno's cache on the data
+# volume; the native libsql binary is fetched on first use, and the module cache
+# persists across restarts.
+ENV HOME=/data \
+    DENO_DIR=/data/.deno \
+    DENO_NO_UPDATE_CHECK=1
+USER ${BLOSSOM_UID}:${BLOSSOM_GID}
+VOLUME ["/data"]
+EXPOSE 3000
+ENTRYPOINT ["/usr/local/bin/ncc-blossom-entrypoint"]

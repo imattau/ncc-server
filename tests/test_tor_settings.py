@@ -52,7 +52,7 @@ class TorSettingsTests(unittest.TestCase):
     def test_local_port_for_maps_each_service_to_its_loopback_target(self):
         env = {
             'CONTENT_PORT': '8080',
-            'TOR_NPANEL_PORT': '19045',
+            'TOR_BLOSSOM_PORT': '19045',
             'TOR_DITTO_WEB_PORT': '19046',
             'TOR_SEARCH_PORT': '19047',
             'TOR_ADMIN_PORT': '19048',
@@ -61,14 +61,14 @@ class TorSettingsTests(unittest.TestCase):
         self.assertEqual(SETTINGS.local_port_for('web', env), 8080)
         self.assertEqual(SETTINGS.local_port_for('addr', env), 8080)
         self.assertEqual(SETTINGS.local_port_for('relay', env), 13131)
-        self.assertEqual(SETTINGS.local_port_for('npanel', env), 19045)
+        self.assertEqual(SETTINGS.local_port_for('blossom', env), 19045)
         self.assertEqual(SETTINGS.local_port_for('ditto', env), 19046)
         self.assertEqual(SETTINGS.local_port_for('search', env), 19047)
         self.assertEqual(SETTINGS.local_port_for('admin', env), 19048)
 
     def test_local_port_for_uses_defaults_when_env_is_missing_values(self):
         self.assertEqual(SETTINGS.local_port_for('web', {}), 8080)
-        self.assertEqual(SETTINGS.local_port_for('npanel', {}), 18045)
+        self.assertEqual(SETTINGS.local_port_for('blossom', {}), 18045)
         self.assertEqual(SETTINGS.local_port_for('ditto', {}), 18046)
         self.assertEqual(SETTINGS.local_port_for('search', {}), 18047)
         self.assertEqual(SETTINGS.local_port_for('admin', {}), 18048)

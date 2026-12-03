@@ -17,7 +17,7 @@ the public IP's `nip.io` hostname.
 The test locator uses service ID `ditto`, a public endpoint at
 `https://<DITTO_WEB_HOST>:8446/`, and the SPKI pin from the existing Caddy web
 certificate. The web endpoint and HTTPS route are distinct from the primary
-test app and Npanel dashboard.
+web app and Blossom.
 
 The Debian 12 VM test locator is
 `npub1fkpp9p4m04knz6mafnsqhuvhn6cjrkqe8ffyfs2qmgq8ufx6k64qr9p9zh`. Its

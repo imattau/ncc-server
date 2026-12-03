@@ -4,6 +4,11 @@ The supported path is the Docker Compose bundle documented in
 [`deployment-compose.md`](deployment-compose.md). Podman is an optional,
 operator-maintained alternative.
 
+> **npanel is no longer part of the default bundle.** The Npanel sections below
+> document an older optional gateway setup. The default node now ships Blossom
+> and deploys nsites from **Admin → Nsites**. See [`npanel.md`](npanel.md) if you
+> still want to run npanel separately.
+
 Any Podman deployment of the sidecar must use host networking; bridge networking
 can hide the host's usable interface addresses and produce incorrect locator
 endpoints. Keep its admin UI bound to `127.0.0.1:3000`, persist the sidecar

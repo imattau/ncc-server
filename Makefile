@@ -119,7 +119,7 @@ bundle-configure-npanel:
 bundle-configure-ditto-web:
 	@set -a; . ./.env; set +a; /opt/ncc-sidecar/.node/bin/node ./scripts/configure-ditto-web.mjs
 
-bundle-up: bundle-pull bundle-configure-npanel bundle-configure-ditto-web bundle-config
+bundle-up: bundle-pull bundle-configure-ditto-web bundle-config
 	./scripts/compose-bundle.sh up -d
 
 bundle-down:

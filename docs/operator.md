@@ -157,7 +157,7 @@ forward either port from the router. Continue forwarding 8080 and 8443 for the
 public clearnet endpoints.
 
 The Compose bundle enables Tor for every public service during first-run
-provisioning, so each of `web`, `relay`, `npanel`, `ditto`, `search` and
+provisioning, so each of `web`, `relay`, `blossom`, `ditto`, `search` and
 `admin` publishes its own onion endpoint. `addr` serves the same page as
 `web`, so it advertises web's onion instead of creating a second address. The
 relay onion maps onion port 80 to its loopback backend on 13131; the others

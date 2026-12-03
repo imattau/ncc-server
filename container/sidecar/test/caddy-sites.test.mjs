@@ -83,6 +83,21 @@ test('render: custom proxy keeps the requested Host and can add real-IP', () => 
   assert.match(output, /import ncc_body_small/);
 });
 
+test('render: Blossom domain uses its own body cap and no Caddy CORS', () => {
+  const output = renderCaddySites({
+    sites: [{
+      serviceId: 'blossom',
+      domain: 'blossom.example.com',
+      target: { kind: 'blossom', dial: '127.0.0.1:3240', body: 'blossom' },
+    }],
+  });
+
+  assert.match(output, /https:\/\/blossom\.example\.com \{/);
+  assert.match(output, /import ncc_body_blossom/);
+  assert.match(output, /reverse_proxy 127\.0\.0\.1:3240/);
+  assert.doesNotMatch(output, /import cors_response/);
+});
+
 test('render: search splits UI and API paths', () => {
   const output = renderCaddySites({
     sites: [site({

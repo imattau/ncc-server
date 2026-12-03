@@ -189,6 +189,41 @@ def spki_pin(cert_path):
     return base64.urlsafe_b64encode(hashlib.sha256(der).digest()).decode().rstrip('=')
 
 
+def retire_npanel(services):
+    """Delete the old default npanel record and its onion, if present.
+
+    npanel is no longer part of the default bundle. Leaving its record active
+    would make the sidecar keep republishing a locator that now points at
+    Blossom on the shared port. The data directory is left alone so an
+    operator can run the published npanel image separately.
+
+    A deliberate npanel installation as a custom package keeps its record.
+    """
+    project = pathlib.Path(__file__).parents[1]
+    if (project / 'custom-services' / 'packages' / 'npanel').is_dir():
+        return services
+    record = next((item for item in services if item.get('service_id') == 'npanel'), None)
+    if not record:
+        return services
+    config = record.get('config') or {}
+    state = record.get('state') or {}
+    onion = state.get('last_onion_address') or config.get('onion_address')
+    control = config.get('tor_control') or {}
+    if onion and control.get('enabled') and control.get('password'):
+        try:
+            tor_control.remove_onion(control['password'], onion)
+            print(f'Removed the retired npanel onion {onion}.')
+        except Exception as error:
+            print(f'Warning: could not remove the retired npanel onion: {error}', file=sys.stderr)
+    try:
+        request(f'/api/service/{record["id"]}', 'DELETE')
+        print('Retired the old npanel service record; npanel is no longer bundled.')
+        return [item for item in services if item.get('id') != record['id']]
+    except Exception as error:
+        print(f'Warning: could not retire the old npanel record: {error}', file=sys.stderr)
+        return services
+
+
 def main():
     if os.geteuid() != 0:
         raise RuntimeError('run this service provisioner as root on the VM')
@@ -222,12 +257,12 @@ def main():
     https_port = int(env.get('CONTENT_TLS_PORT', '8443'))
     relay_port = int(env.get('RELAY_TLS_PORT', '8444'))
     ditto_port = int(env.get('DITTO_WEB_TLS_PORT', '8446'))
-    npanel_port = int(env.get('NPANEL_TLS_PORT', '8445'))
+    blossom_port = int(env.get('BLOSSOM_TLS_PORT', '8445'))
     search_port = int(env.get('SEARCH_TLS_PORT', '8447'))
     admin_port = int(env.get('ADMIN_PANEL_TLS_PORT', '8448'))
     cert_dir = pathlib.Path(env.get('SIDECAR_CERT_DIR', '/opt/ncc-sidecar/certs'))
     project = pathlib.Path(__file__).parents[1]
-    services = request('/api/services')
+    services = retire_npanel(request('/api/services'))
     tor_password = tor_control.configure(
         project,
         pathlib.Path(env.get('TOR_CONFIG_FILE', '/etc/tor/torrc')),
@@ -317,18 +352,18 @@ def main():
     )
 
     services = request('/api/services')
-    npanel_config = service_config(
-        public_ip, npanel_port, 'https', self_signed=False, pin=pin,
-        probe_url='http://127.0.0.1:3200/api/instance',
-        health_url='http://127.0.0.1:3200/api/instance',
-        compose_services=['npanel'],
+    blossom_config = service_config(
+        public_ip, blossom_port, 'https', self_signed=False, pin=pin,
+        probe_url='http://127.0.0.1:3240/',
+        health_url='http://127.0.0.1:3240/',
+        compose_services=['blossom'],
     )
-    npanel_config = enable_service_tor(
-        npanel_config, password=tor_password, local_port=local_port_for('npanel', env),
+    blossom_config = enable_service_tor(
+        blossom_config, password=tor_password, local_port=local_port_for('blossom', env),
     )
-    npanel = ensure_service(
-        services, identity, service_id='npanel', name='Npanel Dashboard',
-        config=npanel_config,
+    blossom = ensure_service(
+        services, identity, service_id='blossom', name='Blossom Server',
+        config=blossom_config,
     )
     ditto_config = service_config(
         public_ip, ditto_port, 'https', self_signed=False, pin=pin,
@@ -346,9 +381,9 @@ def main():
     # ncc-search (see ncc-search/README.md) needs no identity or signer of
     # its own -- it's read-only and never publishes an event -- but it
     # still gets an NCC-02 record here so it has a discoverable ncc://
-    # address, the same way npanel/ditto-web do despite also not signing
+    # address, the same way blossom/ditto-web do despite also not signing
     # anything themselves. Only the UI is addressed, not its separate API
-    # backend, matching how npanel/ditto-web's own backend ports aren't
+    # backend, matching how blossom/ditto-web's own backend ports aren't
     # published individually either.
     search_config = service_config(
         public_ip, search_port, 'https', self_signed=False, pin=pin,
@@ -408,11 +443,11 @@ def main():
     )
     force_publish(root, all_services=True)
     print(f'Provisioned shared-identity locators: web={web["id"]}, relay={relay["id"]}, '
-          f'npanel={npanel["id"]}, ditto={ditto["id"]}, search={search["id"]}, '
+          f'blossom={blossom["id"]}, ditto={ditto["id"]}, search={search["id"]}, '
           f'admin={admin["id"]}, addr={root["id"]}.')
     print(f'Web SPKI pin: {pin}')
     final_services = request('/api/services')
-    for service_id in ('web', 'relay', 'npanel', 'ditto', 'search', 'admin'):
+    for service_id in ('web', 'relay', 'blossom', 'ditto', 'search', 'admin'):
         record = next((item for item in final_services
                        if item.get('service_id') == service_id), None)
         onion = (record.get('state') or {}).get('last_onion_address') if record else None

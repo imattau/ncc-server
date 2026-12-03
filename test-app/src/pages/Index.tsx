@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useSeoMeta } from '@unhead/react';
-import { ArrowDownRight, ArrowUpRight, Globe2, LockKeyhole, Radio, Search, Server, ShieldCheck, Waves } from 'lucide-react';
+import { ArrowDownRight, ArrowUpRight, Database, Globe2, LockKeyhole, Radio, Search, ShieldCheck, Waves } from 'lucide-react';
 
 import { nccServiceAddress, npubFromConfigRecord, npubFromLocation } from '@/lib/nccAddress';
 import { fetchPublicServiceVisibility } from '@/lib/nccPanelApi';
@@ -44,14 +44,13 @@ const services = [
     optional: true,
   },
   {
-    id: 'npanel',
+    id: 'blossom',
     number: '05',
-    name: 'Npanel',
-    type: 'ADMINISTRATION',
-    description: 'Browse and manage the nsites hosted on this node. Administrator access is required.',
-    icon: Server,
+    name: 'Blossom',
+    type: 'PUBLIC · MEDIA',
+    description: 'Store and serve images, video and other content-addressed media for this node.',
+    icon: Database,
     theme: 'gold',
-    restricted: true,
   },
   {
     id: 'admin',
@@ -205,7 +204,7 @@ const Index = () => {
 
           <div className="mt-4 flex items-start gap-3 rounded-2xl border border-[var(--welcome-card-line)] bg-[var(--welcome-chip)] px-4 py-4 text-xs leading-5 text-[var(--welcome-muted)] sm:items-center sm:px-5 sm:text-sm">
             <LockKeyhole size={16} className="mt-0.5 shrink-0 text-[var(--welcome-decoration)] sm:mt-0" />
-            <p><span className="font-semibold text-[var(--welcome-ink)]">Private by design.</span> Npanel and the Admin Panel are visible in the directory, but managing this node requires an operator identity.</p>
+            <p><span className="font-semibold text-[var(--welcome-ink)]">Private by design.</span> The Admin Panel is visible in the directory, but managing this node requires an operator identity.</p>
           </div>
           <p className="mt-4 text-[11px] leading-5 text-[var(--welcome-muted-3)]">NCC Search is an optional service and may not be enabled on every installation.</p>
         </section>

@@ -18,7 +18,7 @@ ARG SEARCH_GID=997
 # No Nostr identity/signing key anywhere in this image or its runtime
 # config: this process only ever subscribes to relays (read) and serves
 # its own index over plain HTTP. It never calls `finalizeEvent`/publishes
-# anything, unlike the sidecar/relay/npanel/ditto-web profiles that share
+# anything, unlike the sidecar/relay/blossom/ditto-web profiles that share
 # the operator identity -- see ../../ncc-search/README.md and
 # ../../docs/deployment-compose.md step 2, neither of which this service
 # needs any part of.

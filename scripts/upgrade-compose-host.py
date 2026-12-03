@@ -42,7 +42,7 @@ IMAGE_VARS = {
     'TOR_IMAGE': 'tor',
     'SIDECAR_IMAGE': 'sidecar',
     'RELAY_IMAGE': 'relay',
-    'NPANEL_IMAGE': 'npanel',
+    'BLOSSOM_IMAGE': 'blossom',
     'DITTO_WEB_IMAGE': 'ditto-web',
     'SEARCH_IMAGE': 'search',
     'SEARCH_UI_IMAGE': 'search-ui',

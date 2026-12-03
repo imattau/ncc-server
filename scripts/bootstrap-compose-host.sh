@@ -156,8 +156,8 @@ select_identity() {
 }
 
 echo 'Starting the identity-independent Compose services...'
-"${COMPOSE[@]}" up -d tor sidecar opensearch npanel ditto-web search-crawler search search-ui
-for service in sidecar opensearch npanel ditto-web search-crawler search search-ui; do
+"${COMPOSE[@]}" up -d tor sidecar opensearch blossom ditto-web search-crawler search search-ui
+for service in sidecar opensearch blossom ditto-web search-crawler search search-ui; do
   wait_healthy "$service"
 done
 
@@ -211,7 +211,7 @@ NCC_IDENTITY_FILE="$IDENTITY_FILE" python3 "$PROJECT_DIR/scripts/provision-compo
 # Compose re-reads .env here, including the operator pubkey saved above.
 "${COMPOSE[@]}" config >/dev/null
 "${COMPOSE[@]}" up -d
-for service in sidecar node-agent npack opensearch relay npanel ditto-web search-crawler search search-ui caddy; do
+for service in sidecar node-agent npack opensearch relay blossom ditto-web search-crawler search search-ui caddy; do
   wait_healthy "$service"
 done
 
@@ -219,4 +219,4 @@ echo 'Reconciling the saved public IPv4 address with the current network address
 "$PROJECT_DIR/scripts/reconcile-public-ip.py"
 
 echo "Operator npub: $(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["npub"])' "$IDENTITY_FILE")"
-echo 'Fresh Compose setup is complete. Service ports: web 8443, relay 8444, Npanel 8445, Ditto Web 8446, search 8447, admin panel 8448.'
+echo 'Fresh Compose setup is complete. Service ports: web 8443, relay 8444, Blossom 8445, Ditto Web 8446, search 8447, admin panel 8448.'

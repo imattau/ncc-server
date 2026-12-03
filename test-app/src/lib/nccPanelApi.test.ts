@@ -243,7 +243,7 @@ describe('readImageProgress', () => {
       percent: 67,
       services: [
         { service: 'relay', state: 'recreated', changed: true, error: null },
-        { service: 'npanel', state: 'pulling', changed: false, error: null },
+        { service: 'blossom', state: 'pulling', changed: false, error: null },
         { service: 'search', state: 'failed', changed: false, error: 'registry refused' },
       ],
     });

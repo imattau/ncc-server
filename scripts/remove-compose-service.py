@@ -39,7 +39,7 @@ def main():
 
     installer = load_installer()
     service_id = args.service.strip()
-    protected = {'web', 'addr', 'admin', 'relay', 'npanel', 'ditto',
+    protected = {'web', 'addr', 'admin', 'relay', 'blossom', 'ditto',
                  'search', 'manager'}
     if service_id in protected:
         print(f'{service_id} is a node service and cannot be removed with this command',

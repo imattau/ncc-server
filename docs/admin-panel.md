@@ -28,10 +28,8 @@ signer on another device.
 
 The operator key opens the panel directly. Any other key is checked against
 the node's admin list in the sidecar, so an operator can add another admin
-from the **Admins** section. Adding a key also makes it an npanel
-administrator, and removing one demotes its npanel role to staff; the Admins
-table shows both states and can repair a key that never reached npanel. Admin
-management, the editable **Settings**
+from the **Admins** section. Adding a key adds it to the node admin list, and
+removing one takes effect immediately. Admin management, the editable **Settings**
 (public identity, publication relays, publication cadence), the **Installed**
 service controls and the **Apps** catalogue's publisher trust list are the
 write actions in the panel; all are authorized server-side by a NIP-98
@@ -58,12 +56,10 @@ The sidecar keeps the admin list and the node settings, and listens on host
 loopback only. Caddy publishes it at `/ncc-api/*` on the admin listener and
 verifies nothing itself: the sidecar checks each request.
 
-- `GET /ncc-api/admins` — list admins and their npanel roles
-- `POST /ncc-api/admins` with `{"npub": "npub1…"}` — add an admin, send a
-  best-effort invite DM and grant npanel admin access (posting an existing key
-  retries that grant)
-- `DELETE /ncc-api/admins/<pubkey or npub>` — remove an admin and demote its
-  npanel role to staff
+- `GET /ncc-api/admins` — list admins
+- `POST /ncc-api/admins` with `{"npub": "npub1…"}` — add an admin and send a
+  best-effort invite DM (posting an existing key retries the invite)
+- `DELETE /ncc-api/admins/<pubkey or npub>` — remove an admin
 - `GET /ncc-api/settings` — read relays, identity, cadence and publication state
 - `GET /ncc-api/records` — query the node's published NCC records from its relays
 - `GET /ncc-api/services` — health, probe, container and publication state
@@ -128,44 +124,14 @@ so a TLS-terminating proxy in front of Caddy does not break the signature. A
 mismatch now reports both the signed URL and the URLs the sidecar expected,
 which is what made the mobile "url tag does not match" failure diagnosable.
 
-### Npanel administrator access
+### Optional npanel
 
-npanel keeps its own `users` table, so a key on the sidecar admin list is not
-automatically able to open the npanel dashboard. The sidecar bridges the two
-by calling npanel's dashboard API on host loopback, signing with the operator
-key's NIP-98 event and sending `Host: <PUBLIC_IPV4>` (npanel routes its
-dashboard by Host, and its `dashboard_host` is `PUBLIC_IPV4`):
-
-- adding a node admin creates the npanel user if needed and sets `role=admin`;
-- removing a node admin sets `role=staff` instead of deleting the user, so
-  sites already granted to that key keep working;
-- `GET /ncc-api/admins` returns each key's `npanelRole` and whether npanel
-  could be read, so the table shows **Npanel admin**, **Npanel staff** or
-  **No npanel access**, with a **Grant** action for a key that is missing
-  admin rights.
-
-The node's admin list is always changed first. If npanel is down or rejects
-the operator key, the panel keeps the change and shows the reason as a
-warning; nothing is rolled back. `NCC_NPANEL_URL` (default
-`http://127.0.0.1:3200`) and `NCC_NPANEL_HOST` (Compose sets it to
-`PUBLIC_IPV4`) configure the call. A node that does not run npanel reports
-`configured: false` and skips the sync. The operator key must itself be an
-npanel admin, which first-run provisioning arranges with `make-admin`.
-
-The sidecar also reconciles the list on its own. Shortly after startup, and
-then every `NPANEL_RECONCILE_MINUTES` (default 5; set `0` to disable), it
-reads npanel's users once and adds any node admin npanel has never seen. That
-is what picks up keys added before the mirror existed, or while npanel was
-down, without anyone pressing a button. The pass never demotes: an existing
-`staff` row is left for **Grant**, so a deliberate npanel demotion is not
-undone behind the operator's back.
-
-The dashboard is reachable both at `https://<PUBLIC_IPV4>:8445` and at its
-`ncc://` address in the NCC Browser. The latter needs an npanel image built
-from 0.7.3 or later: ncc-browser loads a service from the per-service origin
-`ncc://<npub>.<service>`, which older NIP-98 checks rejected. The error
-`Auth event was signed for npub1….npanel, not …` means the image predates
-that fix; see `troubleshooting.md` for the upgrade.
+npanel is no longer bundled. The published image is still available; see
+[npanel](npanel.md) if you want to run it separately. A node that does not run
+npanel reports `configured: false` and skips the admin mirror. If you do wire
+an npanel instance to the sidecar with `NCC_NPANEL_URL` and `NCC_NPANEL_HOST`,
+the existing sync code still adds and demotes npanel users, and the Admins
+table shows the optional roles and Grant action.
 
 ### Settings writes
 
@@ -239,7 +205,7 @@ All of them use the same NIP-98 authorization as the settings routes.
   remove services itself.
 
 Standard services map to the bundle's containers: `web`, `addr` and `admin`
-use `caddy`; `relay` uses `relay`; `npanel` uses `npanel`; `ditto` uses
+use `caddy`; `relay` uses `relay`; `blossom` uses `blossom`; `ditto` uses
 `ditto-web`; and `search` uses `search` and `search-ui`. A custom service
 stores its `compose_services` when it is installed with `make service-add`,
 so later services are restartable without extra configuration. A service
@@ -272,11 +238,10 @@ generated file is gitignored and survives ordinary container restarts. The
 sidecar reapplies it on startup and every five minutes so a deleted file or a
 removed service is reconciled.
 
-Supported services are `web`, `addr`, `admin`, `ditto`, `search`, `relay` and
-custom services with a loopback `health_url`/`probe_url`. `npanel` is
-deliberately excluded: its dashboard and NIP-98 origin are bound to one
-`dashboard_host`, so a second domain would break the existing address unless
-npanel itself is reconfigured.
+Supported services are `web`, `addr`, `admin`, `ditto`, `search`, `relay`,
+`blossom` and custom services with a loopback `health_url`/`probe_url`. A
+Blossom public domain is a useful nsite upload target: it gets a trusted
+certificate and its blob URLs keep the domain in the Host.
 
 The operator still has to point the domain's A/AAAA record at `PUBLIC_IPV4`
 and allow TCP 80 and 443. Caddy obtains and renews the certificate
@@ -308,7 +273,7 @@ the panel never fills in a number it did not receive.
 ### Node images
 
 The **Apps** page starts with the images this bundle runs, not just the npack
-catalogue. `compose.yaml` starts plain OCI images (sidecar, relay, npanel,
+catalogue. `compose.yaml` starts plain OCI images (sidecar, relay, Blossom,
 Ditto web, search, OpenSearch, Caddy, Tor and the node-agent); they are not
 signed service packages, so before this list they appeared nowhere in the
 panel and could only be updated on the host.
@@ -587,7 +552,7 @@ The Compose bundle publishes the panel as the `admin` NCC service:
 - `/ncc-api/*` is proxied to the sidecar admin API, with NIP-98 authorization
 
 The listener uses the shared web certificate and SPKI pin, exactly like the
-web/Npanel/Ditto/search listeners. Set `ADMIN_PANEL_TLS_PORT` to change the
+web/Blossom/Ditto/search listeners. Set `ADMIN_PANEL_TLS_PORT` to change the
 port (default 8448). Re-run `sudo make bundle-provision-services` after
 upgrading to create and publish the record. Forward the port if clients
 should reach it; leave it closed to keep the panel off the network.

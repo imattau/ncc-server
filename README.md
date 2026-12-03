@@ -1,7 +1,7 @@
 # NCC-Server
 
 NCC-Server is a Docker Compose bundle for running NCC services on a Linux
-server. It includes the NCC-06 sidecar, Caddy, Npanel, Ditto Relay, Ditto Web,
+server. It includes the NCC-06 sidecar, Caddy, Blossom, Ditto Relay, Ditto Web,
 OpenSearch, and optional Tor onion access.
 
 This guide covers a **new installation** on Debian 12 or Ubuntu. Docker Compose
@@ -27,7 +27,7 @@ kept in sync by the [mirror workflow](docs/nostr-mirror.md).
 
 Forward TCP 8443–8448 to expose the NCC services. Port 8080 is optional for
 plain HTTP web access; the web onion reaches it locally. Every public service
-also gets its own onion address: web, relay, Npanel, Ditto Web, ncc-search and
+also gets its own onion address: web, relay, Blossom, Ditto Web, ncc-search and
 the admin panel. You can leave individual service ports closed if that service
 should not be reachable.
 The admin panel is published as an NCC service on port 8448 and its root
@@ -62,7 +62,7 @@ needs a router forward. See [admin panel](docs/admin-panel.md) for SSH access.
 | 8081 | Local-only admin panel (SSH tunnel) |
 | 8443 | Pinned HTTPS web content |
 | 8444 | Pinned WSS Ditto Relay |
-| 8445 | Pinned HTTPS Npanel dashboard |
+| 8445 | Pinned HTTPS Blossom media server |
 | 8446 | Pinned HTTPS Ditto Web |
 | 8447 | Pinned HTTPS ncc-search UI and API (optional, same origin) |
 | 8448 | Pinned HTTPS admin panel (NCC service; sign-in required) |
@@ -103,7 +103,7 @@ when prompted), pulls the published component images, and starts the full
 stack. During first startup, choose to import an existing identity JSON file
 or generate a new keypair. The bootstrap saves it at
 `/etc/ncc-server/operator-identity.json` (root-owned, mode 0600), initializes
-the sidecar, creates and publishes the `addr`, `web`, `relay`, `npanel`,
+the sidecar, creates and publishes the `addr`, `web`, `relay`, `blossom`,
 `ditto`, `search`, and `admin` records, then brings up Caddy and Ditto Relay. The
 `addr` locator points to the same web endpoint, so the bare root address opens
 the welcome page. No DNS names or
@@ -111,8 +111,15 @@ follow-up provisioning commands are required. Keep an encrypted backup of the
 identity file outside the server; it is needed to recover service control.
 
 NCC Browser identifies each service with its signed npub/service locator.
-Caddy serves web, relay, Npanel, Ditto Web, search, and the admin panel on
-ports 8443 through 8448 respectively.
+Caddy serves web, relay, Blossom, Ditto Web, search, and the admin panel on
+ports 8443 through 8448 respectively. Blossom stores content-addressed media
+blobs under `/var/lib/blossom`; uploads require a BUD-11 Nostr signature. The
+default IP certificate is self-signed, so assign Blossom a public domain before
+using it as an nsite `server` for external clients. See
+[Blossom](docs/blossom.md) for uploads, retention and storage notes.
+
+The npanel image is still published for operators who want it, but it is not
+part of the default bundle. See [npanel](docs/npanel.md) for a standalone run.
 
 The installer also writes a placeholder `index.html` into `CONTENT_ROOT` if
 it's empty, so `make bundle-health` sees HTTP 200 on the web root even before
@@ -165,7 +172,7 @@ sudo make bundle-health
 
 The installer prints the public npub after setup. The bare address
 `ncc://<npub>/` opens the welcome page. Named service addresses include
-`ncc://<npub>/relay/`, `ncc://<npub>/npanel/`, `ncc://<npub>/ditto/`, and
+`ncc://<npub>/relay/`, `ncc://<npub>/blossom/`, `ncc://<npub>/ditto/`, and
 `ncc://<npub>/search/` when search is enabled.
 
 ## Build and deploy the welcome page
@@ -197,12 +204,11 @@ sudo docker-compose -p ncc-bundle -f compose.yaml up -d
 ```
 
 To add an admin, open the panel's Admins section and paste the npub; the
-sidecar stores the key, sends an invite DM and makes the key an npanel
-administrator. The key can then open the panel and manage the node. Removing
-a key demotes its npanel role to staff rather than deleting the user.
-`sudo make bundle-add-admin NPUB=npub1...` remains for recovery or when npanel
-is unavailable; it records a pending invitation rather than adding the key from
-the panel. Ditto Relay has no additional-admin setting in this Compose bundle.
+sidecar stores the key, sends an invite DM and adds it to the node admin list.
+The key can then open the panel and manage the node. Removing a key takes effect
+immediately. `sudo make bundle-add-admin NPUB=npub1...` remains for recovery;
+it records a pending invitation rather than adding the key from the panel.
+Ditto Relay has no additional-admin setting in this Compose bundle.
 
 Service configuration is in `.env`. Persistent service data is stored outside
 the containers. Keep `.env`, the operator key, and persistent data backed up;

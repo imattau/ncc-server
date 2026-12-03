@@ -3,7 +3,7 @@
 This guide explains a fresh Docker Compose installation, networking,
 verification, and recovery on a dedicated Debian 12 or Ubuntu host.
 
-The bundle uses Docker Compose for the NCC-06 sidecar, Caddy, Npanel, Ditto
+The bundle uses Docker Compose for the NCC-06 sidecar, Caddy, Blossom, Ditto
 Relay, Ditto Web, ncc-search (the Nostr content search engine and its UI),
 OpenSearch, Tor, a small node-agent for the admin panel's container controls
 and host metrics,
@@ -49,13 +49,13 @@ Forward and allow these TCP ports:
 | 8080 | VM port 8080 | Optional HTTP; local target for the web onion |
 | 8443 | VM port 8443 | Pinned HTTPS web content |
 | 8444 | VM port 8444 | Pinned WSS Ditto Relay |
-| 8445 | VM port 8445 | Pinned HTTPS npanel |
+| 8445 | VM port 8445 | Pinned HTTPS Blossom media server |
 | 8446 | VM port 8446 | Pinned HTTPS Ditto Web |
 | 8447 | VM port 8447 | Pinned HTTPS ncc-search (UI and API, same origin) |
 | 8448 | VM port 8448 | Pinned HTTPS admin panel (NCC service; sign-in required) |
 
 Forward the ports for the services you want clients to reach. ncc-search's UI
-and API share port 8447 so browser certificate trust covers both. Npanel keeps
+and API share port 8447 so browser certificate trust covers both. Blossom keeps
 its own HTTPS origin on port 8445: opening its `ncc://` address works too, but
 the port is the direct address the docs, healthcheck and curl checks use.
 
@@ -64,9 +64,9 @@ domain from the admin panel. Caddy uses them for the public certificate and
 for the HTTP-to-HTTPS redirect. The domains are an additional standard-HTTPS
 front door; they do not change any `ncc://` record.
 
-Do not forward ports 3000, 3010, 3200, 3201, 3220, 3230, 8081, 9050, 9051,
+Do not forward ports 3000, 3010, 3220, 3230, 3240, 8081, 9050, 9051,
 9200, 13131, or the `TOR_*_PORT` loopback listeners (18045-18048 by default).
-The sidecar admin port, node-agent, Npanel backends, ncc-search's own
+The sidecar admin port, node-agent, Blossom backend, ncc-search's own
 containers, the admin panel's loopback listener, Tor, OpenSearch, and relay
 backend are local services. `npack` has no published port at all: the sidecar
 reaches it through a volume-mounted Unix socket. The onion listeners are
@@ -162,7 +162,7 @@ starts Caddy and Ditto Relay. No separate identity, profile-provisioning, or
 second-pass commands are needed for a fresh install.
 
 Persistent data locations are controlled by .env. Defaults include the
-sidecar database, generated certificates, Npanel data, Tor data, and
+sidecar database, generated certificates, Blossom data, Tor data, and
 OpenSearch/Caddy named volumes. Keep these paths and volume names stable when
 upgrading. Do not run docker compose down -v on an installed server.
 
@@ -207,23 +207,23 @@ identity, signer, or certificate of its own. Its NCC service record is created
 by first-start provisioning so clients can resolve its UI.
 
 The first-start provisioner creates the web profile first (sidecar record ID 2) and relay
-second (ID 3), followed by Npanel, Ditto Web, ncc-search, and the admin
+second (ID 3), followed by Blossom, Ditto Web, ncc-search, and the admin
 panel. The first two IDs are fixed because Caddy reads their generated
 certificate files from matching paths. All six records use the operator
 identity -- including ncc-search's and the admin panel's, even though those
 processes never sign or publish an event themselves; they get records purely
 so they have discoverable ncc://<npub>/search/ and ncc://<npub>/admin/
-addresses, the same reasoning as Npanel/Ditto Web. Every public service also
+addresses, the same reasoning as Blossom/Ditto Web. Every public service also
 gets its own onion address: `web` maps onion port 80 to local HTTP port 8080,
-`relay` maps it to the loopback relay backend on 13131, and Npanel, Ditto Web,
+`relay` maps it to the loopback relay backend on 13131, and Blossom, Ditto Web,
 ncc-search and the admin panel map it to dedicated loopback HTTP listeners
-(`TOR_NPANEL_PORT`, `TOR_DITTO_WEB_PORT`, `TOR_SEARCH_PORT`,
+(`TOR_BLOSSOM_PORT`, `TOR_DITTO_WEB_PORT`, `TOR_SEARCH_PORT`,
 `TOR_ADMIN_PORT`). Those listeners keep the same Host rewriting as their
 public TLS counterparts, and are never published. The default `addr` profile
 serves the web page, so it advertises web's onion rather than creating a
 second address for the same content.
 
-Relay, Npanel, Ditto Web, ncc-search, and the admin panel advertise HTTPS or
+Relay, Blossom, Ditto Web, ncc-search, and the admin panel advertise HTTPS or
 WSS ports 8444, 8445, 8446, 8447, and 8448 respectively. Each profile's
 published port matches its dedicated Caddy listener, avoiding cross-service
 fallback to the web content root. The admin panel service root opens /admin;
@@ -260,26 +260,19 @@ by Caddy.
 ## 3. Verify the install
 
 Put the welcome page or your own page in the configured content directory before
-running the full health check. On the VM, it checks the web route, dashboard,
-Ditto Web, ncc-search's UI and API, relay NIP-11 response, and container
-states:
+running the full health check. On the VM, it checks the web route, Blossom
+landing page, Ditto Web, ncc-search's UI and API, relay NIP-11 response, and
+container states:
 
 ~~~sh
 cd /opt/ncc-server
 sudo make bundle-health
 ~~~
 
-The nsite checks are skipped unless you pass SITE_NPUB. The test app uses port
-8443, the relay uses port 8444, Npanel uses port 8445, Ditto Web uses port
-8446, ncc-search uses port 8447 for its UI and API, and the admin panel uses
-port 8448. The health check probes each service on its own port.
-
-If you already host an nsite, include its npub to check its HTTPS route and
-root-relative JavaScript asset:
-
-~~~sh
-sudo env SITE_NPUB=npub1... make bundle-health
-~~~
+The test app uses port 8443, the relay uses port 8444, Blossom uses port 8445,
+Ditto Web uses port 8446, ncc-search uses port 8447 for its UI and API, and the
+admin panel uses port 8448. The health check probes each service on its own
+port.
 
 On the workstation, check that the web locator is fresh and its event signature
 is valid:
@@ -313,7 +306,7 @@ Open the welcome page at `ncc://<npub>/`; this is the identity's default
 installer.
 
 To check any onion endpoint from the VM, use the addresses printed by service
-provisioning (`web`, `relay`, `npanel`, `ditto`, `search`, `admin`):
+provisioning (`web`, `relay`, `blossom`, `ditto`, `search`, `admin`):
 
 ~~~sh
 curl --socks5-hostname 127.0.0.1:9050 -I http://<service-onion-address>.onion/
@@ -362,7 +355,8 @@ listener, including the onion listeners and the system-install Caddyfiles:
   keep-alive connections; the five-minute body window still leaves room for
   large uploads on a slow link;
 - request bodies are capped at **5MB** on the static pages, the admin API and
-  the relay, and **50MB** on npanel and Ditto web. Custom services generated
+  the relay, **50MB** on Ditto web, and **100MB** on Blossom
+  (`BLOSSOM_BODY_MAX_SIZE`). Custom services generated
   by `make service-add` get the same 50MB cap;
 - every response carries `Referrer-Policy: strict-origin-when-cross-origin`
   and `X-Content-Type-Options: nosniff`. The referrer policy still exposes the
@@ -376,36 +370,51 @@ relay snippet gets the same headers. Existing custom `*.caddy` files keep
 their old headers until the service is reinstalled; no listener breaks if
 they are not regenerated.
 
+### Blossom
+
+The default Blossom server stores blobs under `BLOSSOM_DATA_DIR`
+(`/var/lib/blossom`): a SQLite database plus the content-addressed files. It
+requires a BUD-11 kind 24242 event for uploads, deletes and mirrors. Any Nostr
+key can upload by default; retention rules in the generated config keep images
+for one month and video/other files for one week. Change
+`BLOSSOM_MAX_UPLOAD_BYTES` and the `BLOSSOM_*_EXPIRATION` values in `.env` to
+tune the limits. `BLOSSOM_BODY_MAX_SIZE` is Caddy's independent cap and must be
+at least as large as the upload limit.
+
+The public IP endpoint uses the shared self-signed certificate. NCC Browser can
+open it at `ncc://<npub>/blossom/`, and ncc-search tolerates the certificate
+when it reads nsite media. For ordinary browsers and for nsite `server` tags,
+assign Blossom a public domain from **Installed → Domain**; Caddy then gets a
+trusted certificate and keeps the domain in Blossom's absolute blob URLs.
+
+Admin → Nsites keeps using the external servers in `NCC_NSITE_BLOSSOM_SERVERS`
+by default. To store nsite builds on this node, assign Blossom a public domain
+and add `https://<domain>` to `NCC_NSITE_BLOSSOM_SERVERS`, then recreate the
+sidecar. Do not add the raw `https://<PUBLIC_IPV4>:8445` URL: clients that
+validate TLS will reject the self-signed certificate.
+
+Include `BLOSSOM_DATA_DIR` in backups. It can grow with every upload, so monitor
+the disk and adjust retention. The Blossom admin dashboard is disabled by
+default; this panel does not manage it.
+
 ## Manage administrators
 
 Open `ncc://<npub>/admin/` or `https://<PUBLIC_IPV4>:8448/admin`, sign in with
 the operator key, open **Admins**, and paste the new npub. The panel asks your
-signer for one NIP-98 signature, then the sidecar adds the key, sends it an
-invite DM and makes it an **npanel administrator**. The key can open the panel
-immediately and is protected from removal only while it is not the operator
-key or the last admin. Removing a key demotes its npanel role to staff instead
-of deleting the user, so sites already granted in npanel keep working.
-
-The npanel grant uses npanel's own dashboard API over host loopback, signed
-with the operator key. It needs `NCC_NPANEL_HOST` (Compose sets it to
-`PUBLIC_IPV4`) and `NCC_NPANEL_URL` (default `http://127.0.0.1:3200`), and the
-operator key must already be an npanel admin. If npanel is down the node change
-still applies and the panel shows a warning; the **Grant** action next to a key
-retries it. The sidecar also reconciles on its own after startup and every
-`NPANEL_RECONCILE_MINUTES` (default 5, `0` disables), adding node admins npanel
-has never seen. Recreate the sidecar after pulling a release that adds these
-variables.
+signer for one NIP-98 signature, then the sidecar adds the key and sends it an
+invite DM. The key can open the panel immediately and is protected from removal
+only while it is not the operator key or the last admin. Removing a key takes
+effect immediately.
 
 Caddy proxies `/ncc-api/*` to the sidecar's loopback listener, and the sidecar
 verifies the NIP-98 signature against its admin list. Nothing else is exposed:
 the sidecar UI on port 3000 stays local to the host.
 
-From the server checkout, `sudo make bundle-add-admin NPUB=npub1...` still
-grants an npub Npanel administrator access and sends a sidecar invitation. That
-path records a pending invitation; adding the same key from the panel makes it
-active and repeats the npanel grant. Ditto Relay does not expose an
+From the server checkout, `sudo make bundle-add-admin NPUB=npub1...` also
+records a pending sidecar invitation. Ditto Relay does not expose an
 additional-admin setting through this Compose bundle, so the command leaves its
-operator identity unchanged.
+operator identity unchanged. npanel is no longer bundled; if you run it
+separately, see [npanel](npanel.md) for the optional admin mirror variables.
 
 ## Recovery and upgrades
 
@@ -420,8 +429,12 @@ Ditto Relay environment automatically. For manual recovery, stop the Compose
 stack and restore files from one matching timestamped backup before starting
 it again.
 
+Upgrading from a release that still bundled npanel removes its container and
+retires its sidecar record; `/var/lib/npanel` is kept. A deliberate npanel
+installation under `custom-services/packages/npanel` is left alone.
+
 Each service has its own image and image tag in `.env` (`TOR_IMAGE`,
-`SIDECAR_IMAGE`, `RELAY_IMAGE`, `NPANEL_IMAGE`, `DITTO_WEB_IMAGE`,
+`SIDECAR_IMAGE`, `RELAY_IMAGE`, `BLOSSOM_IMAGE`, `DITTO_WEB_IMAGE`,
 `SEARCH_IMAGE`, `SEARCH_UI_IMAGE`, and `NPACK_IMAGE`). The `Publish component
 images` workflow builds and publishes linux/amd64 and linux/arm64 images,
 except the App catalogue's npack daemon, which upstream npack publishes for

@@ -39,13 +39,13 @@ curl -I http://127.0.0.1:8080/
 set -a; . /opt/ncc-server/.env; set +a
 curl --insecure -I https://127.0.0.1:8443/
 curl --insecure -I https://127.0.0.1:8444/relay/
-curl --insecure -I https://127.0.0.1:8445/api/instance
+curl --insecure -I https://127.0.0.1:8445/
 curl --insecure -I https://127.0.0.1:8446/
 curl --insecure -I https://127.0.0.1:8447/
 curl --insecure -I https://127.0.0.1:8448/admin
 ~~~
 
-Each service has its own listener: web 8443, relay 8444, Npanel 8445, Ditto
+Each service has its own listener: web 8443, relay 8444, Blossom 8445, Ditto
 Web 8446, search 8447, and the admin panel 8448. Requests use the server IP
 directly; no DNS names are needed.
 
@@ -70,7 +70,7 @@ make verify NPUB=npub1... SERVICE=web
 ~~~
 
 The verifier checks a fresh signed locator on Primal and Ditto by default.
-Other service IDs are relay, npanel, and ditto. Confirm the locator endpoint,
+Other service IDs are relay, blossom, and ditto. Confirm the locator endpoint,
 the service identifier tag, and the expiry. Compose defaults publish public
 locators; relays can read their endpoint metadata.
 
@@ -88,9 +88,9 @@ profiles together.
 
 The host installer enables `ncc-public-ip-reconcile.timer`, which checks the
 outbound public IPv4 every 15 minutes. When it changes, the reconciler updates
-the `web`, `relay`, `npanel`, `ditto`, and `search` profiles, updates the saved
+the `web`, `relay`, `blossom`, `ditto`, and `search` profiles, updates the saved
 Compose and Relay configuration, rebuilds the search UI with its new address,
-recreates the affected containers, and republishes all five locators. The
+recreates the affected containers, and republishes all standard locators. The
 operation is safe to retry; a pending change is recorded under
 `/var/lib/ncc-server/` until publication succeeds.
 
@@ -192,8 +192,9 @@ sudo docker-compose -p ncc-bundle logs --tail=200 node-agent sidecar
   `custom-services/caddy/50-ncc-public-domains.caddy` and reload Caddy.
 - **Certificate:** issuance happens in the background after saving. The first
   HTTPS request can be slow while Caddy completes it.
-- **`npanel`:** its dashboard is excluded because it routes by one
-  `dashboard_host`; configure npanel itself for a panel domain.
+- **`blossom`:** a public domain gives Blossom a trusted certificate and is the
+  recommended way to use it as an nsite upload target. Add the domain to
+  `NCC_NSITE_BLOSSOM_SERVERS` after it is ready.
 
 The generated file is safe to inspect. Do not edit it by hand; save the domain
 again from the panel to regenerate it.
@@ -331,88 +332,45 @@ Other messages:
   user. The installer expects a root-owned checkout; restore that layout or
   add the path to root's `safe.directory` before retrying.
 
-## Admin changes do not reach npanel
+## npanel is no longer bundled
 
-Adding a key from the panel writes the node admin list first, then grants
-npanel administrator access through npanel's dashboard API. A key that can
-open `/admin` but not the npanel dashboard is shown as **No npanel access**
-with a **Grant** action.
+The default bundle no longer starts npanel. The published image is still
+available; see [npanel](npanel.md) if you want to run it separately. The
+upgrade retires the old npanel service record and removes its container, but
+keeps `/var/lib/npanel`. An old npanel locator can remain resolvable until its
+TTL expires.
 
-Check that npanel is running and that its dashboard answers on its configured
-host:
+If you do run npanel elsewhere and wire it to the sidecar, set
+`NCC_NPANEL_URL` and `NCC_NPANEL_HOST` in a Compose override. Without them the
+sidecar reports `configured: false` and skips the admin mirror.
 
-~~~sh
-sudo docker-compose -p ncc-bundle ps npanel sidecar
-PUBLIC_IPV4=$(sed -n 's/^PUBLIC_IPV4=//p' .env)
-curl -s -H "Host: ${PUBLIC_IPV4}" http://127.0.0.1:3200/api/instance
-~~~
+## Blossom uploads fail
 
-- Connection refused means npanel is stopped, or `NCC_NPANEL_URL` points
-  somewhere else. Recreate the sidecar after changing that variable.
-- `This domain is not configured` (404) means `NCC_NPANEL_HOST` does not match
-  npanel's `dashboard_host`. Compose sets both from `PUBLIC_IPV4`.
-- `401` means npanel rejected the signed URL, usually because the sidecar image
-  predates the sync or does not match the panel build.
-- `403` means the operator key is not an npanel admin. The panel cannot
-  bootstrap that itself; grant it on the host, then use **Grant** in the
-  Admins table:
+Check the container and the landing page first:
 
 ~~~sh
-NODE_PUBKEY=$(sed -n 's/^NCC_OPERATOR_PUBKEY=//p' .env)
-sudo docker-compose -p ncc-bundle exec npanel \
-  npanel --config /tmp/npanel.toml make-admin "$NODE_PUBKEY"
+sudo docker-compose -p ncc-bundle ps blossom sidecar
+curl --insecure -I https://127.0.0.1:8445/
 ~~~
 
-`sudo make bundle-add-admin NPUB=<npub>` does the same for any key and also
-sends a sidecar invite.
+- **401** means the upload did not include a valid BUD-11 kind 24242 event.
+  Blossom requires auth for uploads, deletes and mirrors.
+- **411** means the client sent no `Content-Length`; Blossom requires it.
+- **413** means Caddy rejected the body at `BLOSSOM_BODY_MAX_SIZE`, or Blossom
+  rejected it at `BLOSSOM_MAX_UPLOAD_BYTES`. Raise the smaller one and recreate
+  `caddy` or `blossom`.
+- **415** means the MIME type did not match a retention rule. The default rules
+  end with `*`, which allows every type; this appears only after a narrower
+  custom rule list is installed.
+- **503** means every upload worker is busy. Retry, or lower concurrency.
+- A blob URL that works through `curl --insecure` but fails in a normal browser
+  is the expected self-signed IP certificate. Assign Blossom a public domain
+  for external clients and nsite server tags.
+- If the disk fills, lower the `BLOSSOM_*_EXPIRATION` values and let the prune
+  loop run, or remove old blobs from the Blossom data directory while the
+  container is stopped.
 
-Sidecar 0.2.8 and later also reconcile on their own: ten seconds after
-startup, and then every `NPANEL_RECONCILE_MINUTES` (default 5, `0` disables),
-they add any node admin npanel has never seen. That covers keys added before
-the mirror existed and keys added while npanel was down, without pressing
-**Grant**. The pass never demotes, and leaves a `staff` role for **Grant**. If
-an existing admin still shows **No npanel access** after that, the key is not
-on the node admin list the panel shows; the sidecar log records
-`npanel admins reconciled` with a count when the pass adds any.
-
-The node change always succeeds first. If npanel is down or rejects the call,
-the panel keeps the change and shows the reason as a warning; nothing is rolled
-back. Removing a node admin demotes the npanel user to `staff` instead of
-deleting it, so site grants made in npanel keep working. npanel refuses to
-demote its last admin, which is also reported as a warning.
-
-## npanel sign-in fails with "Auth event was signed for …"
-
-If the npanel dashboard refuses every authenticated request with
-
-~~~text
-Auth event was signed for npub1….npanel, not 107.x.x.x
-~~~
-
-the page was opened at its `ncc://` address and the running npanel image is
-older than 0.7.3. ncc-browser loads a service from the per-service origin
-`ncc://<npub>.<service>`, while those npanel releases only accepted the bare
-`ncc://<npub>` form in NIP-98, so the signature was made for a host npanel
-would not accept.
-
-Either open the https origin instead (`https://<PUBLIC_IPV4>:8445`, the direct
-address), or upgrade `NPANEL_IMAGE` to a release built from npanel 0.7.3 or
-later and recreate the container:
-
-~~~sh
-NPANEL_IMAGE=ghcr.io/imattau/ncc-server-npanel:0.2.7
-sudo docker-compose -p ncc-bundle pull npanel
-sudo docker-compose -p ncc-bundle up -d --force-recreate npanel
-~~~
-
-This is npanel's own NIP-98 host check, not the sidecar's admin sync. It
-depends on npanel knowing the node identity, which Compose supplies as
-`NCC_PUBKEY` from `NCC_OPERATOR_PUBKEY`; an empty value means NCC URLs are
-never accepted, whatever the image version:
-
-~~~sh
-sudo docker-compose -p ncc-bundle exec npanel printenv NCC_PUBKEY
-~~~
+The Blossom data lives in `BLOSSOM_DATA_DIR`. Include it in backups.
 
 ## Search results, events, shorts or live streams are missing
 
@@ -520,7 +478,7 @@ sudo docker-compose -p ncc-bundle -f compose.yaml logs --tail=100 sidecar
 
 The standard Compose provisioner enables Tor for every public service: web
 maps onion port 80 to local HTTP port 8080, the relay maps it to the loopback
-relay backend, and Npanel, Ditto Web, ncc-search and the admin panel map it to
+relay backend, and Blossom, Ditto Web, ncc-search and the admin panel map it to
 the loopback HTTP listeners in `container/Caddyfile`. Each service should
 show its own onion address. Check the addresses printed by the provisioner or
 `make bundle-enable-tor` against the current locators. Test from the VM:
@@ -540,7 +498,7 @@ loopback listener is up and bound to 127.0.0.1:
 sudo ss -ltn | grep -E ':(18045|18046|18047|18048|13131) '
 ~~~
 
-These are the Npanel, Ditto Web, ncc-search, admin and relay targets. If they
+These are the Blossom, Ditto Web, ncc-search, admin and relay targets. If they
 are missing, deploy the current `container/Caddyfile` and recreate `caddy`,
 then run `sudo make bundle-enable-tor`.
 

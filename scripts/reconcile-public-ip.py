@@ -8,6 +8,7 @@ import pathlib
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.request
 
@@ -18,7 +19,7 @@ STATE_DIR = pathlib.Path('/var/lib/ncc-server')
 PENDING_PATH = STATE_DIR / 'public-ip-reconcile.json'
 LOCK_PATH = pathlib.Path('/run/lock/ncc-public-ip-reconcile.lock')
 API = os.environ.get('SIDECAR_ADMIN_URL', 'http://127.0.0.1:3000').rstrip('/')
-SERVICE_IDS = ('web', 'relay', 'npanel', 'ditto', 'search', 'admin', 'addr')
+SERVICE_IDS = ('web', 'relay', 'blossom', 'ditto', 'search', 'admin', 'addr')
 IP_URL = 'https://api.ipify.org'
 
 
@@ -142,6 +143,26 @@ def update_relay_env(path, old_ip, new_ip):
         atomic_write(path, content)
 
 
+def update_nsite_blossom_env(path, env, old_ip, new_ip):
+    """Keep the optional local Blossom URL in step with a changing address."""
+    servers = env.get('NCC_NSITE_BLOSSOM_SERVERS', '')
+    if old_ip and old_ip in servers:
+        set_env_value(path, 'NCC_NSITE_BLOSSOM_SERVERS', servers.replace(old_ip, new_ip))
+
+
+def wait_for_sidecar(timeout=120):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            with urllib.request.urlopen(API + '/api/setup/status', timeout=5) as response:
+                if response.status == 200:
+                    return
+        except (OSError, urllib.error.URLError):
+            pass
+        time.sleep(2)
+    raise RuntimeError('sidecar did not become ready after the public IP change')
+
+
 def republish():
     result = request('/api/services/republish', 'POST', {})
     by_record_id = {str(item.get('id')): item for item in request('/api/services')}
@@ -185,14 +206,16 @@ def main():
         update_profiles(old_ip, new_ip)
         set_env_value(ENV_PATH, 'PUBLIC_IPV4', new_ip)
         update_relay_env(relay_env_path, old_ip, new_ip)
+        update_nsite_blossom_env(ENV_PATH, env, old_ip, new_ip)
 
         command = compose_command()
-        subprocess.run(command + ['up', '-d', '--build', '--force-recreate',
-                                  'caddy', 'npanel', 'relay', 'search-ui'],
+        subprocess.run(command + ['up', '-d', '--force-recreate',
+                                  'caddy', 'blossom', 'relay', 'search-ui', 'sidecar'],
                        cwd=PROJECT, check=True)
+        wait_for_sidecar()
         republish()
         PENDING_PATH.unlink(missing_ok=True)
-        print(f'Public IP reconciliation completed: {new_ip}; all five NCC locators republished.')
+        print(f'Public IP reconciliation completed: {new_ip}; standard NCC locators republished.')
 
 
 if __name__ == '__main__':

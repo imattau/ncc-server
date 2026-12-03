@@ -241,7 +241,7 @@ const SERVICE_META: Record<string, ServiceMeta> = {
   relay: { label: 'Nostr Relay', description: 'Public relay · read & write', route: 'relay', tint: 'blue', icon: Radio, order: 1 },
   ditto: { label: 'Ditto', description: 'Community web client', route: 'ditto', tint: 'violet', icon: Waves, order: 2 },
   search: { label: 'NCC Search', description: 'Federated search index', route: 'search', tint: 'amber', icon: Search, order: 3 },
-  npanel: { label: 'Npanel', description: 'Nsite gateway', route: 'npanel', tint: 'violet', icon: Layers3, order: 4 },
+  blossom: { label: 'Blossom', description: 'Media and blob storage', route: 'blossom', tint: 'violet', icon: HardDrive, order: 4 },
   admin: { label: 'Admin Panel', description: 'Manage this node', route: 'admin', tint: 'green', icon: Shield, order: 5 },
   manager: { label: 'Manager', description: 'Identity manager', route: 'manager', tint: 'green', icon: Server, order: 6 },
 };
@@ -3774,7 +3774,7 @@ export default function AdminPanel() {
                   <strong>{apiAvailable ? 'Access follows the node admin list.' : 'Admin management is inactive on this node.'}</strong>
                   <p>
                     {apiAvailable
-                      ? 'Each request is authorized by a NIP-98 signature from your signer. Adding or removing a key also updates its npanel administrator role.'
+                      ? 'Each request is authorized by a NIP-98 signature from your signer. Adding or removing a key updates the node admin list.'
                       : 'This node does not serve /ncc-api yet. Deploy the current sidecar and Caddy images to manage keys from this panel.'}
                   </p>
                 </div>
@@ -3785,7 +3785,7 @@ export default function AdminPanel() {
                 <div className="section-heading">
                   <div>
                     <h2>Node administrators <span className="count-chip">{adminRows.length}</span></h2>
-                    <p>{admins ? 'Keys that can open this panel and administer npanel.' : 'Verified operator for this node.'}</p>
+                    <p>{admins ? 'Keys that can open this panel and manage this node.' : 'Verified operator for this node.'}</p>
                   </div>
                   {adminsLoading && (
                     <span className="admin-loading" role="status"><span className="button-spinner dark" /> Reading the admin list…</span>
@@ -3926,7 +3926,7 @@ export default function AdminPanel() {
                     <h2>Add an admin</h2>
                     <p>
                       {apiAvailable
-                        ? 'Allow another Nostr key to open this panel, manage the node and administer npanel.'
+                        ? 'Allow another Nostr key to open this panel and manage the node.'
                         : 'Adding another key needs the sidecar admin API, which this node does not serve yet.'}
                     </p>
                   </div>
@@ -3975,7 +3975,7 @@ export default function AdminPanel() {
                 <CircleHelp size={15} />
                 <span>
                   {apiAvailable
-                    ? 'An admin key works only while it stays in the node admin list. Removing a key takes effect immediately and demotes its npanel role to staff.'
+                    ? 'An admin key works only while it stays in the node admin list. Removing a key takes effect immediately.'
                     : 'This panel reads the operator key from the node config. Admin management stays inactive until the node serves /ncc-api.'}
                 </span>
               </div>

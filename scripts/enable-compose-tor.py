@@ -28,7 +28,7 @@ from tor_settings import (
 PROJECT = pathlib.Path(__file__).resolve().parents[1]
 API = os.environ.get('SIDECAR_ADMIN_URL', 'http://127.0.0.1:3000').rstrip('/')
 
-STANDARD_SERVICES = ('web', 'relay', 'npanel', 'ditto', 'search', 'admin')
+STANDARD_SERVICES = ('web', 'relay', 'blossom', 'ditto', 'search', 'admin')
 
 
 def fail(message):
@@ -118,7 +118,7 @@ def main():
              for service_id in STANDARD_SERVICES}
     require_listener(ports['web'], 'web content')
     require_listener(ports['relay'], 'relay backend')
-    for service_id in ('npanel', 'ditto', 'search', 'admin'):
+    for service_id in ('blossom', 'ditto', 'search', 'admin'):
         require_listener(ports[service_id], f'{service_id} Tor listener')
 
     password = tor_control.configure(

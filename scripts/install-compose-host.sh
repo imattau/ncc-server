@@ -25,10 +25,10 @@ preflight_checks() {
 
   if command -v ss >/dev/null 2>&1; then
     for port in "${CONTENT_PORT:-8080}" "${CONTENT_TLS_PORT:-8443}" \
-      "${RELAY_TLS_PORT:-8444}" "${NPANEL_TLS_PORT:-8445}" \
+      "${RELAY_TLS_PORT:-8444}" "${BLOSSOM_TLS_PORT:-8445}" \
       "${DITTO_WEB_TLS_PORT:-8446}" "${SEARCH_TLS_PORT:-8447}" \
       "${ADMIN_PANEL_TLS_PORT:-8448}" "${ADMIN_PANEL_PORT:-8081}" \
-      "${TOR_NPANEL_PORT:-18045}" "${TOR_DITTO_WEB_PORT:-18046}" \
+      "${TOR_BLOSSOM_PORT:-18045}" "${TOR_DITTO_WEB_PORT:-18046}" \
       "${TOR_SEARCH_PORT:-18047}" "${TOR_ADMIN_PORT:-18048}"; do
       ss -Htln "( sport = :$port )" 2>/dev/null | grep -q . || continue
       if command -v docker >/dev/null 2>&1 \
@@ -142,7 +142,7 @@ ask_public_ipv4
 ensure_env_default CONTENT_PORT 8080
 ensure_env_default CONTENT_TLS_PORT 8443
 ensure_env_default RELAY_TLS_PORT 8444
-ensure_env_default NPANEL_TLS_PORT 8445
+ensure_env_default BLOSSOM_TLS_PORT 8445
 ensure_env_default DITTO_WEB_TLS_PORT 8446
 ensure_env_default SEARCH_TLS_PORT 8447
 ensure_env_default ADMIN_PANEL_TLS_PORT 8448
@@ -153,7 +153,7 @@ if [[ -z "${NODE_AGENT_TOKEN:-}" ]]; then
   write_env_value NODE_AGENT_TOKEN "$NODE_AGENT_TOKEN"
   export NODE_AGENT_TOKEN
 fi
-ensure_env_default TOR_NPANEL_PORT 18045
+ensure_env_default TOR_BLOSSOM_PORT 18045
 ensure_env_default TOR_DITTO_WEB_PORT 18046
 ensure_env_default TOR_SEARCH_PORT 18047
 ensure_env_default TOR_ADMIN_PORT 18048
@@ -229,7 +229,12 @@ HTML
 fi
 install -d -o "$SIDECAR_UID" -g "$SIDECAR_GID" -m 0700 "$SIDECAR_DATA_DIR"
 install -d -o "$SIDECAR_UID" -g "$SIDECAR_CERT_GID" -m 0750 "$SIDECAR_CERT_DIR"
-install -d -o "$NPANEL_UID" -g "$NPANEL_GID" -m 0750 "$NPANEL_DATA_DIR"
+ensure_env_default BLOSSOM_DATA_DIR /var/lib/blossom
+ensure_env_default BLOSSOM_UID 998
+ensure_env_default BLOSSOM_GID 998
+ensure_env_default BLOSSOM_BODY_MAX_SIZE 100MB
+ensure_env_default BLOSSOM_MAX_UPLOAD_BYTES 104857600
+install -d -o "$BLOSSOM_UID" -g "$BLOSSOM_GID" -m 0750 "$BLOSSOM_DATA_DIR"
 install -d -o "$SEARCH_UID" -g "$SEARCH_GID" -m 0750 "$SEARCH_DATA_DIR"
 install -d -o "$TOR_UID" -g "$TOR_GID" -m 0750 "$TOR_DATA_DIR"
 install -d -o root -g root -m 0755 "$(dirname "$TOR_CONFIG_FILE")"
@@ -282,6 +287,19 @@ if docker compose version >/dev/null 2>&1; then
 else
   COMPOSE=(docker-compose -p ncc-bundle -f "$PROJECT_DIR/compose.yaml")
 fi
+retire_npanel_container() {
+  local ids id
+  [[ ! -d "$PROJECT_DIR/custom-services/packages/npanel" ]] || return 0
+  ids="$(docker ps -aq \
+    --filter label=com.docker.compose.project=ncc-bundle \
+    --filter label=com.docker.compose.service=npanel 2>/dev/null || true)"
+  while IFS= read -r id; do
+    [[ -n "$id" ]] || continue
+    docker rm -f "$id" >/dev/null
+    echo 'Removed the retired npanel container; its data directory is kept.'
+  done <<< "$ids"
+}
+retire_npanel_container
 docker volume inspect "$OPENSEARCH_VOLUME" >/dev/null 2>&1 || docker volume create "$OPENSEARCH_VOLUME" >/dev/null
 "${COMPOSE[@]}" config >/dev/null
 "${COMPOSE[@]}" pull
@@ -328,5 +346,5 @@ chmod 0644 "$UPGRADE_STATE_DIR/helper.json"
 # Start the identity-independent services. The bootstrap then generates or
 # reuses the root-only host identity, initializes the sidecar, provisions the
 # service records, and starts the full stack.
-"${COMPOSE[@]}" up -d tor sidecar opensearch npanel ditto-web search-crawler search search-ui
+"${COMPOSE[@]}" up -d tor sidecar opensearch blossom ditto-web search-crawler search search-ui
 bash "$PROJECT_DIR/scripts/bootstrap-compose-host.sh"

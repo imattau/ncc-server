@@ -25,7 +25,7 @@ rollback() {
   if [[ "$switched" == true ]]; then
     echo 'Container switch failed; restoring the existing systemd and Ditto services.' >&2
     "${COMPOSE[@]}" ps >&2 || true
-    for service in sidecar tor npanel opensearch relay ditto-web caddy; do
+    for service in sidecar tor blossom opensearch relay ditto-web caddy; do
       "${COMPOSE[@]}" logs --no-color --tail=80 "$service" >&2 || true
       docker inspect --format '{{.Name}} {{json .State}}' "ncc-bundle_${service}_1" >&2 2>/dev/null || true
     done
@@ -46,7 +46,6 @@ docker volume inspect "$(awk -F= '/^OPENSEARCH_VOLUME=/{print $2}' "$PROJECT_DIR
 
 SIDECAR_NODE="${SIDECAR_NODE:-/opt/ncc-sidecar/.node/bin/node}"
 [[ -x "$SIDECAR_NODE" ]] || die 'the existing sidecar Node runtime is missing'
-"$SIDECAR_NODE" "$PROJECT_DIR/scripts/configure-npanel-host.mjs"
 "$SIDECAR_NODE" "$PROJECT_DIR/scripts/configure-ditto-web.mjs"
 
 switched=true
@@ -57,7 +56,7 @@ systemctl stop caddy.service ncc-sidecar.service npanel.service tor@default.serv
 deadline=$((SECONDS + 240))
 while (( SECONDS < deadline )); do
   healthy=true
-  for service in sidecar opensearch relay npanel ditto-web caddy; do
+  for service in sidecar opensearch relay blossom ditto-web caddy; do
     container="ncc-bundle_${service}_1"
     state="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$container" 2>/dev/null || true)"
     [[ "$state" == healthy ]] || healthy=false
@@ -65,9 +64,8 @@ while (( SECONDS < deadline )); do
   if [[ "$healthy" == true ]] \
     && curl -fsS --max-time 5 http://127.0.0.1:3000/ >/dev/null \
     && curl -fsS --max-time 5 "http://127.0.0.1:${CONTENT_PORT:-8080}/" >/dev/null \
-    && curl -fsSk --max-time 5 "https://127.0.0.1:${NPANEL_TLS_PORT:-8445}/api/instance" | grep -Fq "${PUBLIC_IPV4}" \
+    && curl -fsSk --max-time 5 "https://127.0.0.1:${BLOSSOM_TLS_PORT:-8445}/" >/dev/null \
     && curl -fsSk --max-time 5 "https://127.0.0.1:${DITTO_WEB_TLS_PORT:-8446}/" | grep -qi 'ditto' \
-    && curl -fsSk --max-time 5 "https://127.0.0.1:${CONTENT_TLS_PORT:-8443}/nsite/${SITE_NPUB:-npub1asy6ca3ppxa70e6z7lpm2d4tuh09sh3x5cg4485f0juwgvxm77kq6pl8fr}/" | grep -q 'NCC nsite served' \
     && curl -fsSk --max-time 5 -H 'Accept: application/nostr+json' "https://127.0.0.1:${RELAY_TLS_PORT:-8444}/relay/" | grep -q '"name"' \
     && ss -lnt | grep -q '127.0.0.1:9051'; then
     break

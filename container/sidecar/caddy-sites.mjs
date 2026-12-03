@@ -16,8 +16,8 @@ const SERVICE_ID = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const OPERATOR_PUBKEY = /^[0-9a-f]{64}$/;
 const LOOPBACK = /^127\.0\.0\.1:([1-9][0-9]{0,4})$/;
 const HOST_VALUE = /^[A-Za-z0-9.:[\]-]{1,253}$/;
-const BODY_LIMITS = new Set(['small', 'app']);
-const TARGET_KINDS = new Set(['proxy', 'search', 'static', 'admin', 'nsite']);
+const BODY_LIMITS = new Set(['small', 'app', 'blossom']);
+const TARGET_KINDS = new Set(['proxy', 'search', 'static', 'admin', 'nsite', 'blossom']);
 const RESERVED_SUFFIXES = [
   'localhost',
   'local',
@@ -91,7 +91,7 @@ function normalizeHost(value, field) {
 function normalizeBody(value, field) {
   if (value === undefined) return 'small';
   if (typeof value !== 'string' || !BODY_LIMITS.has(value)) {
-    fail(`${field} must be "small" or "app"`);
+    fail(`${field} must be "small", "app" or "blossom"`);
   }
   return value;
 }
@@ -127,6 +127,14 @@ function normalizeTarget(value, serviceId) {
       ui: normalizeLoopback(value.ui, `${serviceId}.target.ui`),
       api: normalizeLoopback(value.api, `${serviceId}.target.api`),
       host: normalizeHost(value.host, `${serviceId}.target.host`),
+      body,
+    };
+  }
+
+  if (value.kind === 'blossom') {
+    return {
+      kind: 'blossom',
+      dial: normalizeLoopback(value.dial, `${serviceId}.target.dial`),
       body,
     };
   }
@@ -196,6 +204,17 @@ function renderProxy(site) {
 \timport ncc_body_${target.body}
 \timport cors_response
 \treverse_proxy ${target.dial}${headers.length ? ` {\n${headers.join('\n')}\n\t}` : ''}
+\tlog {
+\t\toutput stdout
+\t}
+}`;
+}
+
+function renderBlossom(site) {
+  return `https://${site.domain} {
+\timport ncc_security_headers
+\timport ncc_body_blossom
+\treverse_proxy ${site.target.dial}
 \tlog {
 \t\toutput stdout
 \t}
@@ -308,6 +327,7 @@ export function renderCaddySites(input) {
     else if (site.target.kind === 'search') blocks.push(renderSearch(site));
     else if (site.target.kind === 'static') blocks.push(renderStatic(site, operatorPubkey));
     else if (site.target.kind === 'nsite') blocks.push(renderNsite(site));
+    else if (site.target.kind === 'blossom') blocks.push(renderBlossom(site));
     else blocks.push(renderAdmin(site, operatorPubkey));
 
     blocks.push(renderHttpRedirect(site.domain));

@@ -38,13 +38,9 @@ services:
       # to health from probes and node logs only.
       NCC_NODE_AGENT_URL: "http://127.0.0.1:${NODE_AGENT_PORT:-3010}"
       NCC_NODE_AGENT_TOKEN: "${NODE_AGENT_TOKEN:-}"
-      # npanel keeps its own users table; the sidecar mirrors node admins into
-      # it through npanel's dashboard API. The dashboard routes by Host, so
-      # the Host header must match npanel's configured dashboard_host. The
-      # reconcile fills in admins npanel never learned about; 0 disables it.
-      NCC_NPANEL_URL: "http://127.0.0.1:3200"
-      NCC_NPANEL_HOST: "${PUBLIC_IPV4}"
-      NCC_NPANEL_RECONCILE_MINUTES: "${NPANEL_RECONCILE_MINUTES:-5}"
+      # npanel is not bundled. Keep its optional admin mirror idle by default;
+      # an operator running npanel separately can override these.
+      NCC_NPANEL_RECONCILE_MINUTES: "0"
       # Read-only npack catalogue for the App catalogue. The daemon runs in
       # the `npack` service; the sidecar only reads its Unix socket.
       NCC_NPACK_SOCKET: /run/npack/npackd.sock
@@ -54,6 +50,10 @@ services:
       # shown to the operator, and the backend Host header for services whose
       # existing Caddy listener pins it to the public address.
       PUBLIC_IPV4: "${PUBLIC_IPV4}"
+      # Admin -> Nsites upload targets. The bundled Blossom server is available
+      # at https://<PUBLIC_IPV4>:<BLOSSOM_TLS_PORT>, but its shared certificate
+      # is self-signed. Keep the external defaults until the local Blossom has
+      # a public domain, then add https://<domain> here.
       NCC_NSITE_BLOSSOM_SERVERS: "${NCC_NSITE_BLOSSOM_SERVERS:-https://blossom.ditto.pub,https://nostr.download,https://blossom.primal.net}"
     depends_on:
       - tor
@@ -218,21 +218,19 @@ services:
       start_period: 20s
     logging: *bounded-logs
 
-  npanel:
-    image: "${NPANEL_IMAGE:-ghcr.io/imattau/ncc-server-npanel:latest}"
-    user: "${NPANEL_UID}:${NPANEL_GID}"
-    entrypoint: ["/bin/sh", "/usr/local/bin/npanel-entrypoint"]
+  blossom:
+    image: "${BLOSSOM_IMAGE:-ghcr.io/imattau/ncc-server-blossom:latest}"
+    user: "${BLOSSOM_UID:-998}:${BLOSSOM_GID:-998}"
     environment:
-      DASHBOARD_HOST: "${PUBLIC_IPV4}"
-      NCC_PUBKEY: "${NCC_OPERATOR_PUBKEY:-}"
-      LOG_LEVEL: info
+      BLOSSOM_MAX_UPLOAD_BYTES: "${BLOSSOM_MAX_UPLOAD_BYTES:-104857600}"
+      BLOSSOM_IMAGE_EXPIRATION: "${BLOSSOM_IMAGE_EXPIRATION:-1 month}"
+      BLOSSOM_VIDEO_EXPIRATION: "${BLOSSOM_VIDEO_EXPIRATION:-1 week}"
+      BLOSSOM_OTHER_EXPIRATION: "${BLOSSOM_OTHER_EXPIRATION:-1 week}"
+      BLOSSOM_LANDING_TITLE: "${BLOSSOM_LANDING_TITLE:-Blossom}"
     ports:
-      - "127.0.0.1:3200:3000"
-      - "127.0.0.1:3201:3001"
+      - "127.0.0.1:3240:3000"
     volumes:
-      - "${NPANEL_DATA_DIR}:/data"
-      - ./container/npanel/entrypoint:/usr/local/bin/npanel-entrypoint:ro
-      - ./container/npanel/healthcheck:/usr/local/bin/healthcheck:ro
+      - "${BLOSSOM_DATA_DIR:-/var/lib/blossom}:/data"
     restart: unless-stopped
     read_only: true
     cap_drop:
@@ -242,11 +240,20 @@ services:
     tmpfs:
       - /tmp
     healthcheck:
-      test: ["CMD", "/bin/sh", "/usr/local/bin/healthcheck"]
+      # The upstream image has no curl or wget; probe with Deno. Any answer
+      # below 500 is healthy because the landing page can be disabled.
+      test:
+        - CMD
+        - deno
+        - eval
+        - --no-config
+        - "const res = await fetch('http://127.0.0.1:3000/'); Deno.exit(res.status < 500 ? 0 : 1);"
       interval: 20s
       timeout: 5s
       retries: 5
-      start_period: 30s
+      # The first start downloads the Deno module cache and the libsql native
+      # binary into the data volume.
+      start_period: 60s
     logging: *bounded-logs
 
   ditto-web:
@@ -287,7 +294,7 @@ services:
       # No Nostr identity of any kind -- this process only subscribes to
       # relays (read, for NIP-50 live search) and serves its own SQLite/FTS5
       # index over plain HTTP. It never signs or publishes an event, unlike
-      # sidecar/relay/npanel/ditto-web, which all use the operator identity
+      # sidecar/relay/blossom/ditto-web, which all use the operator identity
       # created by the first-start bootstrap. See container/search/
       # Containerfile's comment and ncc-search/README.md.
       NCC_SEARCH_RELAYS: "${SEARCH_RELAYS}"
@@ -405,10 +412,11 @@ services:
       RELAY_TLS_PORT: "${RELAY_TLS_PORT}"
       DITTO_WEB_TLS_PORT: "${DITTO_WEB_TLS_PORT}"
       SEARCH_TLS_PORT: "${SEARCH_TLS_PORT}"
-      NPANEL_TLS_PORT: "${NPANEL_TLS_PORT}"
+      BLOSSOM_TLS_PORT: "${BLOSSOM_TLS_PORT:-8445}"
+      BLOSSOM_BODY_MAX_SIZE: "${BLOSSOM_BODY_MAX_SIZE:-100MB}"
       # Loopback-only HTTP listeners whose onion services map onion port 80
       # to one local port each. They are not published by Compose.
-      TOR_NPANEL_PORT: "${TOR_NPANEL_PORT:-18045}"
+      TOR_BLOSSOM_PORT: "${TOR_BLOSSOM_PORT:-18045}"
       TOR_DITTO_WEB_PORT: "${TOR_DITTO_WEB_PORT:-18046}"
       TOR_SEARCH_PORT: "${TOR_SEARCH_PORT:-18047}"
       TOR_ADMIN_PORT: "${TOR_ADMIN_PORT:-18048}"

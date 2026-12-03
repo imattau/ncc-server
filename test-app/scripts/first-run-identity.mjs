@@ -57,7 +57,7 @@ try {
   if (!target || /\s/.test(target)) throw new Error('Set NCC_SSH_TARGET to one SSH destination (user@host).');
   remoteProject = process.env.NCC_REMOTE_PROJECT_DIR || await prompt('Remote checkout directory [/opt/ncc-server]: ') || '/opt/ncc-server';
   console.log(`Identity: ${identity.npub}`);
-  console.log('This applies the identity to the VM sidecar, active service records, Ditto Relay, and Npanel admin.');
+  console.log('This applies the identity to the VM sidecar, active service records, and Ditto Relay.');
   console.log('The VM migration replaces sidecar admin/service signer keys and republishes active locators.');
   if (!yes && await prompt('Type "migrate" to continue: ') !== 'migrate') {
     console.log('No VM changes made. The local identity is saved for reuse.');

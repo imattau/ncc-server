@@ -47,7 +47,7 @@ index 0000000..bb96999
 +  addr: ['caddy'],
 +  admin: ['caddy'],
 +  relay: ['relay'],
-+  npanel: ['npanel'],
++  blossom: ['blossom'],
 +  ditto: ['ditto-web'],
 +  search: ['search', 'search-ui'],
 +};
@@ -70,8 +70,8 @@ index 0000000..bb96999
 +      return `http://127.0.0.1:${CONTENT_PORT}/admin`;
 +    case 'relay':
 +      return 'http://127.0.0.1:13131/';
-+    case 'npanel':
-+      return 'http://127.0.0.1:3200/api/instance';
++    case 'blossom':
++      return 'http://127.0.0.1:3240/';
 +    case 'ditto':
 +      return 'http://127.0.0.1:3210/';
 +    case 'search':

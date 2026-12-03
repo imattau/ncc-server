@@ -26,7 +26,7 @@ def main():
     service_id = sys.argv[1].strip()
     installer = load_installer()
 
-    protected = {'web', 'addr', 'admin', 'relay', 'npanel', 'ditto',
+    protected = {'web', 'addr', 'admin', 'relay', 'blossom', 'ditto',
                  'search', 'manager'}
     if service_id in protected:
         print(f'{service_id} is a node service and cannot be rolled back with this command',

@@ -36,10 +36,10 @@ index 466f5be..63dd2ec 100644
 +    description: 'Stores and serves the node\'s events over WSS.',
 +  },
 +  {
-+    service: 'npanel',
-+    label: 'npanel',
++    service: 'blossom',
++    label: 'Blossom',
 +    role: 'core',
-+    description: 'Hosts community nsites and the npanel dashboard.',
++    description: 'Stores and serves content-addressed media blobs.',
 +  },
 +  {
 +    service: 'ditto-web',
@@ -558,9 +558,9 @@ index 0000000..8e387d1
 +
 +test('Images: a digest-pinned image is shown but not updateable', () => {
 +  const [image] = readNodeImages([{
-+    service: 'npanel',
-+    image: 'ghcr.io/imattau/ncc-server-npanel@sha256:abcdef',
-+    imageId: 'sha256:npanel',
++    service: 'blossom',
++    image: 'ghcr.io/imattau/ncc-server-blossom@sha256:abcdef',
++    imageId: 'sha256:blossom',
 +    state: 'running',
 +  }]);
 +
@@ -659,11 +659,11 @@ index 0000000..8e387d1
 +    error: null,
 +    services: [
 +      { service: 'relay', state: 'recreated', changed: true, imageId: 'sha256:new', error: null },
-+      { service: 'npanel', state: 'pulling', changed: null, error: null },
++      { service: 'blossom', state: 'pulling', changed: null, error: null },
 +      { service: 'search', state: 'failed', changed: null, error: 'registry refused' },
 +      { service: 'caddy', state: 'recreated', changed: true, error: null },
 +    ],
-+  }, ['relay', 'npanel', 'search']);
++  }, ['relay', 'blossom', 'search']);
 +
 +  assert.strictEqual(progress.total, 3);
 +  assert.strictEqual(progress.done, 2);
@@ -676,7 +676,7 @@ index 0000000..8e387d1
 +});
 +
 +test('Images: progress reports unknown states without inventing completion', () => {
-+  const progress = progressSnapshot(null, ['relay', 'npanel']);
++  const progress = progressSnapshot(null, ['relay', 'blossom']);
 +  assert.strictEqual(progress.inProgress, false);
 +  assert.strictEqual(progress.total, 2);
 +  assert.strictEqual(progress.done, 0);

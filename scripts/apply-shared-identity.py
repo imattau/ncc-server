@@ -159,17 +159,6 @@ def wait_for_sidecar(initialized, timeout=120):
     die('sidecar did not become ready in time')
 
 
-def ensure_npanel_admin(compose, npub):
-    result = subprocess.run(
-        compose + ['exec', '-T', 'npanel', 'npanel', '--config',
-                   '/tmp/npanel.toml', 'make-admin', npub],
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-    )
-    if result.returncode:
-        detail = (result.stderr or result.stdout).strip()
-        die('Npanel admin provisioning failed: ' + detail[-500:])
-
-
 def configure_sidecar_defaults():
     request('/api/config/publication-relays', 'PUT', {'relays': DEFAULT_RELAYS})
     services = request('/api/services')
@@ -220,8 +209,6 @@ def main():
     relay_env_existed = relay_env.exists()
     if not db_path.is_file():
         die(f'sidecar database not found at {db_path}; start the sidecar once before setup')
-    if not pathlib.Path(env.get('NPANEL_DATA_DIR', '/var/lib/npanel')).is_dir():
-        die('Npanel data directory is missing; start the Compose bundle before setup')
     if not relay_env_existed:
         if not relay_public_url or not relay_public_url.startswith('wss://'):
             die('set PUBLIC_IPV4 in the project .env before first run')
@@ -312,7 +299,6 @@ def main():
                       'identity migration completed. Retry publication after relay connectivity is restored.',
                       file=sys.stderr)
 
-        ensure_npanel_admin(compose, npub)
         # A clean node has no web certificate yet; Caddy's TLS listeners wait
         # until provisioning creates the shared web certificate.
         if was_initialized:

@@ -1,15 +1,13 @@
 #!/usr/bin/env python3
-"""Grant an npub Npanel admin access and invite it to manage the sidecar."""
+"""Add an npub to the sidecar admin list and invite it to manage the node."""
 import json
 import os
-import pathlib
 import subprocess
 import sys
 import urllib.error
 import urllib.request
 
 
-PROJECT = pathlib.Path(__file__).resolve().parents[1]
 SIDECAR_API = os.environ.get('SIDECAR_ADMIN_URL', 'http://127.0.0.1:3000').rstrip('/')
 SIDECAR_UI = 'http://127.0.0.1:3000'
 BECH32 = 'qpzry9x8gf2tvdw0s3jn54khce6mua7l'
@@ -82,13 +80,6 @@ def sidecar_request(path, method='GET', payload=None):
         fail(f'cannot reach the sidecar at {SIDECAR_API}: {error.reason}')
 
 
-def compose_command():
-    if subprocess.run(['docker', 'compose', 'version'], cwd=PROJECT,
-                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
-        return ['docker', 'compose', '-p', 'ncc-bundle', '-f', str(PROJECT / 'compose.yaml')]
-    return ['docker-compose', '-p', 'ncc-bundle', '-f', str(PROJECT / 'compose.yaml')]
-
-
 def main():
     if os.geteuid() != 0:
         fail('run through make bundle-add-admin (which uses sudo) or as root')
@@ -103,17 +94,6 @@ def main():
         fail('the sidecar has not been initialized yet')
     admins = sidecar_request('/api/admins')
     existing = next((admin for admin in admins if admin.get('pubkey') == pubkey), None)
-
-    compose = compose_command()
-    result = subprocess.run(
-        compose + ['exec', '-T', 'npanel', 'npanel', '--config',
-                   '/tmp/npanel.toml', 'make-admin', npub],
-        cwd=PROJECT, capture_output=True, text=True,
-    )
-    if result.returncode:
-        detail = (result.stderr or result.stdout).strip()
-        fail('Npanel admin provisioning failed: ' + (detail[-500:] or 'no error details'))
-    print(f'Granted Npanel admin access to {npub}.')
 
     if existing and existing.get('status') in ('active', 'pending'):
         print(f'Sidecar access already exists (status: {existing["status"]}); no duplicate invite sent.')

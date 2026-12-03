@@ -16,7 +16,7 @@
 # Every browser-facing service gets its own dedicated port rather than
 # sharing one origin via a custom X-NCC-Pubkey/X-NCC-Service request
 # header: that scheme broke in several different ways for services we
-# don't control the source of (npanel, ditto-web) -- WebSocket handshakes
+# don't control the source of (ditto-web and other upstream apps) -- WebSocket handshakes
 # can't carry custom headers at all, a page's own
 # `fetch(window.location.origin)` self-detection breaks under ncc://, and
 # ncc-browser's own subresource routing for root-relative asset paths is a
@@ -65,11 +65,19 @@
 	}
 }
 
-# npanel and Ditto can receive nsite or media uploads. Keep a bound without
+# Ditto and custom upload services can receive media. Keep a bound without
 # pretending every upload is tiny.
 (ncc_body_app) {
 	request_body {
 		max_size 50MB
+	}
+}
+
+# Blossom stores content-addressed blobs. The bound is deliberately separate
+# from the Ditto/custom-service cap and can be raised with BLOSSOM_BODY_MAX_SIZE.
+(ncc_body_blossom) {
+	request_body {
+		max_size {$BLOSSOM_BODY_MAX_SIZE:100MB}
 	}
 }
 
@@ -149,11 +157,6 @@
 	tls {$WEB_CERT} {$WEB_KEY}
 	import cors_response
 	import ncc_public_config
-	handle /nsite/* {
-		reverse_proxy 127.0.0.1:3200 {
-			header_up Host {$PUBLIC_IPV4}
-		}
-	}
 	handle {
 		root * {$CONTENT_ROOT}
 		encode gzip
@@ -171,7 +174,7 @@
 	tls {$RELAY_CERT} {$RELAY_KEY}
 	# Its own cert (sidecar record id 3), not WEB_CERT -- the relay profile
 	# has always been provisioned with a separate certificate from web/
-	# npanel/ditto/search's shared one. Moving the relay under a shared
+	# blossom/ditto/search's shared one. Moving the relay under a shared
 	# port+cert (as a /relay/* path on CONTENT_TLS_PORT) left its NCC-02
 	# locator record pinned to this cert while Caddy was actually serving
 	# WEB_CERT for that path -- a genuine pin mismatch, found live by
@@ -190,7 +193,7 @@
 	tls {$WEB_CERT} {$WEB_KEY}
 	import cors_response
 	# A dedicated port, not X-NCC-Pubkey/X-NCC-Service header routing, for
-	# the same reason as npanel further down: ditto-web is a generic third-party
+	# the same reason as Blossom further down: ditto-web is a generic third-party
 	# Nostr client whose own JS does normal same-origin things (relative
 	# fetches, asset loads) with no idea a custom header convention
 	# exists. Sharing one origin with another header-matched service also
@@ -208,20 +211,17 @@
 	}
 }
 
-:{$NPANEL_TLS_PORT} {
+:{$BLOSSOM_TLS_PORT} {
 	import ncc_security_headers
-	import ncc_body_app
+	import ncc_body_blossom
 	tls {$WEB_CERT} {$WEB_KEY}
-	import cors_response
-	# A dedicated port, bypassing the X-NCC-Pubkey/X-NCC-Service header
-	# routing above, so npanel gets a real https:// origin with a
-	# certificate the node already pins. Opening its ncc:// address also
-	# works (the browser's ncc scheme is a secure, fetch-capable origin,
-	# and npanel's NIP-98 check accepts the per-service host form that
-	# origin uses), but the port stays the supported direct address, the
-	# one the healthcheck and the docs use.
-	reverse_proxy 127.0.0.1:3200 {
-		header_up Host {$PUBLIC_IPV4}
+	# Blossom builds absolute blob URLs from the request Host. Pin the Host to
+	# the public pinned origin, including the port, so descriptors and BUD-11
+	# server checks stay reachable. Do not set Blossom's publicDomain: it drops
+	# the port from those URLs. Blossom sets its own CORS headers, so importing
+	# cors_response here would produce a duplicate Access-Control-Allow-Origin.
+	reverse_proxy 127.0.0.1:3240 {
+		header_up Host {$PUBLIC_IPV4}:{$BLOSSOM_TLS_PORT}
 	}
 	log {
 		output stdout
@@ -331,13 +331,15 @@ http://127.0.0.1:{$ADMIN_PANEL_PORT} {
 # distinct onion address while keeping its normal public TLS endpoint and
 # Host-based routing. Onion clients use http:// and ws:// because the onion
 # address itself provides encryption; these ports are never published.
-http://:{$TOR_NPANEL_PORT} {
+http://:{$TOR_BLOSSOM_PORT} {
 	import ncc_security_headers
-	import ncc_body_app
+	import ncc_body_blossom
 	bind 127.0.0.1
-	import cors_response
-	reverse_proxy 127.0.0.1:3200 {
-		header_up Host {$PUBLIC_IPV4}
+	# Blossom's own CORS middleware handles preflights; do not add cors_response.
+	# Keep the onion Host so blob descriptors returned to onion clients use the
+	# onion origin instead of the public IP.
+	reverse_proxy 127.0.0.1:3240 {
+		header_up Host {http.request.host}
 	}
 	log {
 		output stdout
