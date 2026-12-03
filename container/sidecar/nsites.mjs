@@ -5,7 +5,7 @@ import { connect } from 'node:tls';
 import { mkdir, open, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { normalizePublicDomain } from './caddy-sites.mjs';
-import { downloadNsiteBlob, findNsiteManifest, parseNsiteAddress, resolveNsiteImport } from './nsite-import.mjs';
+import { downloadNsiteBlob, findAuthorRelays, findNsiteManifest, parseNsiteAddress, resolveNsiteImport } from './nsite-import.mjs';
 
 const MiB = 1024 * 1024;
 const MAX_CHUNK = 512 * 1024;
@@ -108,6 +108,29 @@ function destinations(values, protocol) {
       return [];
     }
   }))].slice(0, 20);
+}
+
+function sourceRelayValues(values) {
+  if (values === undefined) return [];
+  if (!Array.isArray(values)) fail('Source relays must be a list');
+  const candidates = values.map((value) => typeof value === 'string' ? value.trim() : '').filter(Boolean);
+  const relays = destinations(candidates, ['wss:', 'ws:']);
+  if (relays.length !== new Set(candidates).size) fail('Enter valid ws:// or wss:// source relay URLs');
+  if (relays.length > 20) fail('Use at most 20 source relays');
+  return relays;
+}
+
+const LINEAGE = /^(?:15128|35128):[a-f0-9]{64}:[a-z0-9-]{0,13}$/i;
+
+function lineageTags(imported, decode) {
+  if (!imported?.address) return [];
+  let parent = imported.parent;
+  if (!LINEAGE.test(parent)) {
+    const source = parseNsiteAddress(imported.address, decode);
+    parent = `${source.id ? 35128 : 15128}:${source.pubkey}:${source.id ?? ''}`;
+  }
+  const origin = LINEAGE.test(imported.origin) ? imported.origin : parent;
+  return [['a', parent], ['A', origin]];
 }
 
 function mediaType(path) {
@@ -248,7 +271,7 @@ export function createNsites({
   };
 
   function view(id, record) {
-    const { active, draft, domain } = record;
+    const { active, draft, local, domain } = record;
     const check = updates.get(id);
     return {
       update: active && check?.revision === active.revision ? check.result : null,
@@ -257,13 +280,18 @@ export function createNsites({
       publishing: jobs.has(id),
       pendingDomain: draft?.domain ?? record.pendingDomain,
       domainError: record.domainError,
+      local: local && {
+        revision: local.revision, title: local.title, eventId: local.eventId,
+        createdAt: local.createdAt, activatedAt: local.activatedAt,
+      },
       active: active && {
-        title: active.title, address: active.address, eventId: active.eventId,
-        createdAt: active.createdAt, publishedBy: active.publishedBy,
+        revision: active.revision, title: active.title, address: active.address, eventId: active.eventId,
+        createdAt: active.createdAt, publishedBy: active.publishedBy, metadata: active.metadata,
         blossom: active.blossom, relays: active.relays, importedFrom: active.importedFrom,
       },
       draft: draft && {
         revision: draft.revision, error: draft.error, eventId: draft.event?.id,
+        metadata: draft.metadata,
         blossom: draft.blossom, relays: draft.relays, importedFrom: draft.importedFrom,
         status: jobs.has(id) ? 'publishing' : draft.started ? 'retryable' : 'staging',
       },
@@ -280,27 +308,55 @@ export function createNsites({
     }
   }
 
+  function removeRevision(id, revision) {
+    if (!revision) return;
+    const record = records()[id];
+    if (!record) return;
+    if ([record.active?.revision, record.draft?.revision, record.local?.revision].includes(revision)) return;
+    return rm(revisionPath(id, revision), { recursive: true, force: true }).catch(() => {});
+  }
+
   function sites(domains = null) {
     return Object.entries(domains ?? Object.fromEntries(
       Object.entries(records()).filter(([, record]) => record.domain).map(([id, record]) => [id, record.domain]),
     )).map(([id, domain]) => ({ serviceId: `nsite-${id}`, domain, target: { kind: 'nsite', id } }));
   }
 
-  function publicationRelays() {
+  function configuredPublicationRelays() {
     const sidecar = getServices().find(({ type }) => type === 'sidecar');
     const configured = getConfig('app_config')?.publication_relays;
-    const relays = destinations(configured?.length ? configured : sidecar?.config?.publication_relays || [], ['wss:', 'ws:']);
+    return destinations(configured?.length ? configured : sidecar?.config?.publication_relays || [], ['wss:', 'ws:']);
+  }
+
+  function publicationRelays() {
+    const relays = configuredPublicationRelays();
     if (!relays.length) fail('Configure at least one publication relay');
     return relays;
   }
 
-  async function inspectUpdate(active) {
+  async function resolveImportRelays(imported, { discover = true } = {}) {
+    const known = destinations([
+      ...configuredPublicationRelays(),
+      ...(Array.isArray(imported?.relays) ? imported.relays : []),
+    ], ['wss:', 'ws:']);
+    if (!known.length) fail('Configure at least one source relay');
+    if (!discover) return known;
+    try {
+      const source = parseNsiteAddress(imported.address, nostr.decode);
+      const discovered = await findAuthorRelays(source, known, manifestDependencies);
+      return destinations([...known, ...discovered], ['wss:', 'ws:']);
+    } catch {
+      // NIP-65 discovery is best effort; the stored source relays still work.
+      return known;
+    }
+  }
+
+  async function inspectUpdate(active, relays) {
     const imported = active.importedFrom;
     if (imported.address === active.address) fail('Source and destination are the same nsite', 409);
     const source = parseNsiteAddress(imported.address, nostr.decode);
-    const relays = publicationRelays();
     const manifest = await findNsiteManifest(source, relays, manifestDependencies);
-    if (!manifest) fail('Source manifest unavailable on configured publication relays', 404);
+    if (!manifest) fail('Source manifest unavailable on the configured source relays', 404);
     if (manifest.id === imported.eventId) return null;
 
     let baseline = imported.createdAt;
@@ -325,7 +381,16 @@ export function createNsites({
     const checkedAt = Date.now();
     let result;
     try {
-      const manifest = await inspectUpdate(active);
+      const relays = await resolveImportRelays(active.importedFrom);
+      const current = get(id);
+      if (current.active?.revision === active.revision
+        && JSON.stringify(current.active.importedFrom?.relays ?? []) !== JSON.stringify(relays)) {
+        save(id, {
+          ...current,
+          active: { ...current.active, importedFrom: { ...current.active.importedFrom, relays } },
+        });
+      }
+      const manifest = await inspectUpdate(active, relays);
       result = manifest
         ? { status: 'available', eventId: manifest.id, createdAt: manifest.created_at, checkedAt }
         : { status: 'current', checkedAt };
@@ -389,9 +454,11 @@ export function createNsites({
     return {};
   }
 
-  async function stageRevision(id, actor, prepare) {
+  async function stageRevision(id, actor, prepare, { replace = false } = {}) {
     const old = stageTarget(id).draft;
-    if (old?.event) fail('Retry the pending signed publication before staging a different build', 409);
+    if (old?.event && !replace) {
+      fail('Retry the pending signed publication or choose to replace the pending build', 409);
+    }
     const revision = randomUUID();
     const directory = revisionPath(id, revision);
     await mkdir(directory, { recursive: true, mode: 0o700 });
@@ -402,16 +469,20 @@ export function createNsites({
       await rm(directory, { recursive: true, force: true }).catch(() => {});
       throw error;
     }
-    if (old) await rm(revisionPath(id, old.revision), { recursive: true, force: true }).catch(() => {});
+    if (old) await removeRevision(id, old.revision);
     return { revision, signed: false };
   }
 
-  async function stageImport(id, sourceAddress, actor, selectedManifest, domain) {
+  async function stageImport(id, sourceAddress, actor, selectedManifest, domain, options = {}) {
     const source = parseNsiteAddress(sourceAddress, nostr.decode);
     if (source.id === id && source.pubkey === getPublicKey(operatorKey())) {
       fail('Source and destination are the same nsite', 409);
     }
-    const relays = publicationRelays();
+    const configured = publicationRelays();
+    const supplied = sourceRelayValues(options.relays);
+    const relays = options.resolvedRelays?.length
+      ? destinations([...configured, ...options.resolvedRelays, ...supplied], ['wss:', 'ws:'])
+      : await resolveImportRelays({ address: source.address, relays: supplied });
     if (importsInFlight >= 2) fail('Two nsite imports are already in progress. Try again shortly.', 429);
     importsInFlight++;
     try {
@@ -441,12 +512,27 @@ export function createNsites({
           total += file.size;
           await writeFile(join(directory, String(index)), verified);
         }
-        build.metadata.source = source.address;
-        const importedFrom = { address: source.address, eventId: manifest.eventId, createdAt: manifest.createdAt };
+        const importedFrom = {
+          address: source.address, eventId: manifest.eventId, createdAt: manifest.createdAt,
+          relays, parent: manifest.parent, origin: manifest.origin,
+        };
         return { ...build, importedFrom, domain };
-      });
+      }, { replace: options.replace === true });
     } finally {
       importsInFlight--;
+    }
+  }
+
+  async function verifyRevisionFiles(id, draft) {
+    for (const [index, file] of draft.files.entries()) {
+      const bytes = await readFile(filePath(id, draft, index)).catch((error) => {
+        if (error.code === 'ENOENT' && file.size === 0) return Buffer.alloc(0);
+        throw error;
+      });
+      if (bytes.length !== file.size || digest(bytes) !== file.hash) {
+        fail(`Upload is incomplete or corrupted: ${file.path}`, 409);
+      }
+      if (file.size === 0) await writeFile(filePath(id, draft, index), bytes);
     }
   }
 
@@ -462,7 +548,11 @@ export function createNsites({
       if (!draft.event) {
         const servers = destinations(blossomServers, ['https:']);
         if (!servers.length) fail('Configure at least one HTTPS Blossom server');
-        const tags = [['d', id], ...Object.entries(draft.metadata), ...draft.files.map(({ path, hash }) => ['path', path, hash])];
+        const lineage = draft.importedFrom ? lineageTags(draft.importedFrom, nostr.decode) : [];
+        const tags = [
+          ['d', id], ...Object.entries(draft.metadata), ...lineage,
+          ...draft.files.map(({ path, hash }) => ['path', path, hash]),
+        ];
         const created_at = Math.max(Math.floor(Date.now() / 1000), (record.active?.createdAt || 0) + 1);
         const wire = (urls) => finalizeEvent({
           kind: 35128, content: '', created_at,
@@ -503,11 +593,14 @@ export function createNsites({
       if (!draft.relays.some(({ ok }) => ok)) fail('No publication relay acknowledged the manifest');
       active = {
         revision: draft.revision, files: draft.files, title: draft.metadata.title,
+        metadata: draft.metadata,
         address: `nsite://${npubEncode(pubkey)}/${id}`,
         eventId: draft.event.id, createdAt: draft.event.created_at, publishedBy: actor,
         blossom: draft.blossom, relays: draft.relays, importedFrom: draft.importedFrom,
       };
-      save(id, { ...get(id), active, draft: null, pendingDomain: draft.domain ?? get(id).pendingDomain });
+      save(id, {
+        ...get(id), active, draft: null, local: undefined, pendingDomain: draft.domain ?? get(id).pendingDomain,
+      });
     } catch (error) {
       draft.error = String(error.message).slice(0, 500);
       persistDraft();
@@ -521,7 +614,8 @@ export function createNsites({
         save(id, { ...get(id), domainError: String(error.message).slice(0, 500) });
       }
     }
-    if (record.active) await rm(revisionPath(id, record.active.revision), { recursive: true, force: true }).catch(() => {});
+    await removeRevision(id, record.active?.revision);
+    await removeRevision(id, record.local?.revision);
     addLog('info', 'Nsite published', { id, eventId: active.eventId, actor });
   }
 
@@ -564,18 +658,30 @@ export function createNsites({
       return { status: domain ? await domainStatus(domain, publicIp) : null };
     });
     route('PUT', '/:id/stage', ({ id }, body, actor) => locked(id, async () => {
-      const old = stageTarget(id).draft;
+      const record = stageTarget(id);
+      const old = record.draft;
+      if (old?.event && body.replace !== true) {
+        fail('Retry the pending signed publication or choose to replace the pending build', 409);
+      }
       const build = validateBuild(body);
       const domain = parseDomain(body.domain, true);
+      const keepSource = body.keepSource !== false;
+      const importedFrom = keepSource ? record.active?.importedFrom ?? old?.importedFrom : undefined;
       if (old && JSON.stringify(build) === JSON.stringify({ files: old.files, metadata: old.metadata })) {
-        if (domain !== undefined && old.domain !== domain) {
-          save(id, { ...get(id), draft: { ...old, domain } });
+        const next = { ...old, ...(domain === undefined ? {} : { domain }) };
+        if (keepSource && !next.importedFrom && importedFrom) next.importedFrom = importedFrom;
+        if (!keepSource) delete next.importedFrom;
+        if (JSON.stringify(next) !== JSON.stringify(old)) {
+          save(id, { ...get(id), draft: next });
         }
         return { revision: old.revision, signed: Boolean(old.event) };
       }
-      return stageRevision(id, actor, () => ({ ...build, domain }));
+      return stageRevision(id, actor, () => ({ ...build, domain, importedFrom }), { replace: body.replace === true });
     }));
-    route('POST', '/:id/import', ({ id }, body, actor) => locked(id, () => stageImport(id, body.address, actor, undefined, parseDomain(body.domain, true))));
+    route('POST', '/:id/import', ({ id }, body, actor) => locked(id, () => stageImport(
+      id, body.address, actor, undefined, parseDomain(body.domain, true),
+      { relays: body.relays, replace: body.replace === true },
+    )));
     route('PUT', '/:id/chunk', ({ id }, body) => locked(id, async () => {
       const { draft } = get(id);
       if (!draft || draft.revision !== body.revision || jobs.has(id) || draft.event) fail('Upload revision is unavailable', 409);
@@ -605,22 +711,65 @@ export function createNsites({
       return { uploaded: offset + bytes.length };
     }));
     route('POST', '/:id/publish', ({ id }, body, actor) => locked(id, () => startPublish(id, body.revision, actor)));
+    route('PUT', '/:id/source-relays', ({ id }, body, actor) => locked(id, async () => {
+      const record = get(id);
+      const activeImport = record.active?.importedFrom;
+      const draftImport = record.draft?.importedFrom;
+      if (!activeImport && !draftImport) fail('This nsite has no imported source', 409);
+      if (jobs.has(id)) fail('Wait for publication to finish before changing the source relays', 409);
+      const relays = sourceRelayValues(body.relays);
+      if (!relays.length) fail('Enter at least one source relay');
+      save(id, activeImport
+        ? { ...record, active: { ...record.active, importedFrom: { ...activeImport, relays } } }
+        : { ...record, draft: { ...record.draft, importedFrom: { ...draftImport, relays } } });
+      updates.delete(id);
+      addLog('info', 'Nsite source relays changed', { id, relays, actor });
+      return { relays };
+    }));
     route('POST', '/:id/check-update', ({ id }) => checkUpdate(id));
     route('POST', '/:id/upgrade', ({ id }, body, actor) => locked(id, async () => {
       const { active, draft } = stageTarget(id);
       if (!active?.importedFrom) fail('This nsite has no imported source', 409);
       if (draft) fail('Resolve the pending nsite deployment before upgrading', 409);
       if (typeof body.eventId !== 'string' || !HEX.test(body.eventId)) fail('Choose a valid source revision');
-      const manifest = await inspectUpdate(active);
+      const relays = await resolveImportRelays(active.importedFrom);
+      const manifest = await inspectUpdate(active, relays);
       if (manifest?.id !== body.eventId) fail('The available source revision changed. Check for updates again.', 409);
-      const { revision } = await stageImport(id, active.importedFrom.address, actor, manifest);
+      const { revision } = await stageImport(
+        id, active.importedFrom.address, actor, manifest, undefined, { resolvedRelays: relays },
+      );
       return startPublish(id, revision, actor);
+    }));
+    route('POST', '/:id/activate', ({ id }, body, actor) => locked(id, async () => {
+      const record = get(id);
+      if (jobs.has(id)) fail('Wait for publication to finish before activating the build', 409);
+      const { draft } = record;
+      if (!draft || draft.revision !== body.revision) fail('Activation revision is unavailable', 409);
+      await verifyRevisionFiles(id, draft);
+      const local = {
+        revision: draft.revision, files: draft.files, title: draft.metadata.title,
+        metadata: draft.metadata, eventId: draft.event?.id, createdAt: draft.event?.created_at,
+        activatedAt: Date.now(), importedFrom: draft.importedFrom,
+      };
+      save(id, { ...get(id), local });
+      await removeRevision(id, record.local?.revision);
+      addLog('info', 'Nsite build activated locally', { id, revision: draft.revision, actor });
+      return view(id, get(id));
+    }));
+    route('DELETE', '/:id/draft', ({ id }, _body, actor) => locked(id, async () => {
+      const record = get(id);
+      if (jobs.has(id)) fail('Wait for publication to finish before discarding the build', 409);
+      if (!record.draft) fail('No pending build to discard', 404);
+      save(id, { ...record, draft: null, pendingDomain: record.pendingDomain });
+      await removeRevision(id, record.draft.revision);
+      addLog('info', 'Nsite pending build discarded', { id, revision: record.draft.revision, actor });
+      return view(id, get(id));
     }));
     route('PUT', '/:id/domain', ({ id }, body, actor) => locked(id, async () => {
       const record = get(id);
       if (jobs.has(id)) fail('Wait for publication to finish before changing the domain', 409);
       const domain = parseDomain(body.domain);
-      if (!record.active) {
+      if (!record.active && !record.local) {
         if (!record.draft) fail('Stage a build before assigning a domain', 409);
         save(id, { ...record, draft: { ...record.draft, domain: domain ?? undefined } });
         return { domain: null, pendingDomain: domain };
@@ -638,19 +787,20 @@ export function createNsites({
           return;
         }
         const id = request.headers['x-ncc-nsite'];
-        const { active } = get(typeof id === 'string' ? id : '');
-        if (!active || !REVISION.test(active.revision)) fail('Not found', 404);
+        const record = get(typeof id === 'string' ? id : '');
+        const build = record.local ?? record.active;
+        if (!build || !REVISION.test(build.revision)) fail('Not found', 404);
         const path = decodeURIComponent(request.url.split('?')[0]);
         const name = path.endsWith('/') ? `${path}index.html` : path;
         if (!validPath(name)) fail('Not found', 404);
-        const index = active.files.findIndex((file) => file.path === name);
-        if (index < 0 && active.files.some((file) => file.path === `${name}/index.html`)) {
+        const index = build.files.findIndex((file) => file.path === name);
+        if (index < 0 && build.files.some((file) => file.path === `${name}/index.html`)) {
           response.writeHead(308, { Location: `${request.url.split('?')[0]}/` }).end();
           return;
         }
         if (index < 0) fail('Not found', 404);
-        const file = active.files[index];
-        const pathOnDisk = filePath(id, active, index);
+        const file = build.files[index];
+        const pathOnDisk = filePath(id, build, index);
         const handle = await open(pathOnDisk, 'r');
         response.writeHead(200, {
           'Content-Type': mediaType(name), 'Content-Length': file.size,

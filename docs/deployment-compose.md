@@ -107,21 +107,36 @@ uploads from the operator key. The panel shows the resulting `nsite://` address
 and publication results. Choosing the same folder and metadata resumes an
 interrupted upload.
 
+Use **Update files** on an installed site to upload a replacement build from
+the local machine without leaving the site list. A new upload replaces any
+pending build, including one whose signed manifest could not reach a relay.
+If Blossom upload or relay publication fails, select **Use locally** to verify
+the staged files and serve that build from this node immediately. The local
+domain switches at once; the relay publication stays pending and
+**Retry publication** can publish it later. **Discard pending build** removes a
+staged build without changing the live local or published version.
+
 To copy an existing site, enter its `nsite://npub…` root address or
 `nsite://npub…/site-id` named address and a destination site ID in
 **Import an existing nsite**. NCC Server looks for a signed manifest on the
-node's configured publication relays and verifies every file against its
-SHA-256 hash before staging it. Select **Republish under operator identity**
-on the staged copy. The republished manifest records the original nsite
-address in its source tag. Use a destination ID that already exists to
-prepare an update while the current version remains live.
+node's configured publication relays plus the source author's NIP-65 write
+relays and verifies every file against its SHA-256 hash before staging it.
+Add **Source relays** if the source publishes its updates somewhere else.
+Select **Republish under operator identity** on the staged copy. The
+republished manifest records the immediate source in the NIP-5A `a` tag and
+the origin of the copy lineage in the `A` tag. Use a destination ID that
+already exists to prepare an update while the current version remains live.
 
 NCC Server checks installed imports for a newer signed source manifest on
-startup and about once an hour. Use **Check for updates** to check immediately.
-**Upgrade** copies and verifies the selected source revision, then republishes
-it under the operator identity. The existing deployment stays live until a
-relay acknowledges the replacement. The destination address and domain stay
-the same.
+startup and about once an hour. Checks query the node's publication relays, the
+saved source relays, and the source author's NIP-65 write relays. Use
+**Check for updates** to check immediately, or edit **Source relays** in the
+site details when updates are published elsewhere. **Upgrade** copies and
+verifies the selected source revision, then republishes it under the operator
+identity. The existing deployment stays live until a relay acknowledges the
+replacement. The destination address and domain stay the same. If relays stay
+unreachable, **Use locally** serves the upgraded build while publication is
+retried.
 
 To add a clearnet address, point the domain's A record at the node's public
 IPv4 address, remove any AAAA record that points elsewhere, and make TCP 80 and

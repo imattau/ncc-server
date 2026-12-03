@@ -290,6 +290,9 @@
 .nsite-form label { display: grid; gap: 0.35rem; }
 .nsite-form input { min-width: 0; width: 100%; border: 1px solid currentColor; border-radius: 0.4rem; padding: 0.5rem; }
 .nsite-form button { justify-self: start; }
+.nsite-form h3 { margin: 0; font-size: 13px; font-weight: 650; }
+.nsite-check { display: flex !important; align-items: center; gap: 0.5rem; }
+.nsite-check input { width: auto; }
 .nsite-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
 .nsite-event { overflow-wrap: anywhere; }
 

@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createNsites, validateBuild } from '../nsites.mjs';
-import { downloadNsiteBlob, isPublicAddress, resolveNsiteImport } from '../nsite-import.mjs';
+import { downloadNsiteBlob, findAuthorRelays, isPublicAddress, relaysFrom, resolveNsiteImport } from '../nsite-import.mjs';
 
 const digest = (value) => createHash('sha256').update(value).digest('hex');
 const goodBlossom = 'https://blossom.acme.com';
@@ -242,6 +242,28 @@ test('import resolves the newest valid root manifest and falls back to the autho
   assert.deepEqual(result.servers, [sourceBlossom]);
 });
 
+test('reads write relays from NIP-65 and ignores read-only entries', async () => {
+  const list = {
+    id: digest('relay list'), pubkey: author, kind: 10002, created_at: 4,
+    tags: [
+      ['r', 'wss://one.acme.com/'],
+      ['r', 'wss://read.acme.com/', 'read'],
+      ['r', 'wss://write.acme.com/', 'write'],
+      ['r', 'https://not-a-relay.acme.com'],
+    ],
+  };
+  assert.deepEqual(relaysFrom(list.tags), ['wss://one.acme.com', 'wss://write.acme.com']);
+  const found = await findAuthorRelays({ pubkey: author }, [relay], {
+    queryEvents: async (relays, filter) => {
+      assert.deepEqual(relays, [relay]);
+      assert.deepEqual(filter, { kinds: [10002], authors: [author], limit: 5 });
+      return [list];
+    },
+    verifyEvent: () => true,
+  });
+  assert.deepEqual(found, ['wss://one.acme.com', 'wss://write.acme.com']);
+});
+
 test('copies a verified site, preserves the prior draft after failure and republishes on request', async (t) => {
   let corrupt = false;
   const sourceMirror = 'https://mirror.acme.com';
@@ -258,6 +280,7 @@ test('copies a verified site, preserves the prior draft after failure and republ
     },
     queryEvents: async (relays, filter) => {
       assert.deepEqual(relays, [relay]);
+      if (filter.kinds[0] === 10002) return [];
       assert.deepEqual(filter, { kinds: [35128], authors: [author], limit: 5, '#d': ['source'] });
       return [event];
     },
@@ -296,7 +319,9 @@ test('copies a verified site, preserves the prior draft after failure and republ
   assert.equal((await app.idle()).domainError, undefined);
   assert.deepEqual(published.active.importedFrom, staged.draft.importedFrom);
   assert.equal(published.active.title, 'Original site');
-  assert.deepEqual(state.events[0].tags.find(([type]) => type === 'source'), ['source', originalSite]);
+  assert.equal(state.events[0].tags.find(([type]) => type === 'source'), undefined);
+  assert.deepEqual(state.events[0].tags.find(([type]) => type === 'a'), ['a', `35128:${author}:source`]);
+  assert.deepEqual(state.events[0].tags.find(([type]) => type === 'A'), ['A', `35128:${author}:source`]);
   assert.deepEqual(state.events[0].tags.find(([type]) => type === 'path'), ['path', '/index.html', digest('copied')]);
   assert.equal(state.events[0].pubkey, operatorKey);
 });
@@ -385,4 +410,115 @@ test('checks legacy imports without assuming every different relay event is newe
   assert.equal(await check(), 'unavailable');
   newer = { ...newer, created_at: 6 };
   assert.equal(await check(), 'available');
+});
+
+test('checks stored and NIP-65 source relays, then persists the relay set', async (t) => {
+  const discovered = 'wss://writer.acme.com';
+  const newer = manifestEvent({ id: digest('relay update'), created_at: 9 });
+  const list = {
+    id: digest('relay list'), pubkey: author, kind: 10002, created_at: 1,
+    tags: [['r', discovered]],
+  };
+  const state = await fixture(t, {
+    nostr: {
+      decode: () => ({ type: 'npub', data: author }),
+      verifyEvent: () => true,
+    },
+    queryEvents: async (relays, filter) => {
+      if (filter.kinds[0] === 10002) return [list];
+      if (filter.ids) return [];
+      return relays.includes(discovered) ? [newer] : [];
+    },
+  });
+  state.config.set('nsites', {
+    site: {
+      active: {
+        revision: 'installed', createdAt: 1, address: 'nsite://destination/site',
+        importedFrom: { address: originalSite, eventId: manifestEvent().id, createdAt: 2 },
+      },
+    },
+  });
+  const app = state.start();
+  assert.equal((await app.call('POST', '/:id/check-update', {})).body.status, 'available');
+  const installed = (await app.call('GET', '')).body.sites[0];
+  assert.deepEqual(installed.active.importedFrom.relays, [relay, discovered]);
+  assert.equal((await app.call('PUT', '/:id/source-relays', { relays: [discovered] })).status, 200);
+  assert.deepEqual((await app.call('GET', '')).body.sites[0].active.importedFrom.relays, [discovered]);
+});
+
+test('activates a local build without relays, serves it, and lets a replacement draft replace the signed one', async (t) => {
+  const event = manifestEvent();
+  const state = await fixture(t, {
+    nostr: {
+      decode: () => ({ type: 'npub', data: author }),
+      verifyEvent: (value) => value.id === event.id,
+    },
+    queryEvents: async (_relays, filter) => filter.kinds[0] === 10002 ? [] : [event],
+    downloadBlob: async () => Buffer.from('copied'),
+    sendEvent: async () => ({ ok: false, message: 'relay offline' }),
+  });
+  const app = state.start();
+  const imported = await app.call('POST', '/:id/import', { address: originalSite });
+  assert.equal(imported.status, 200);
+  assert.equal((await app.idle()).local, undefined);
+
+  const activated = await app.call('POST', '/:id/activate', { revision: imported.body.revision });
+  assert.equal(activated.status, 200);
+  const local = (await app.call('GET', '')).body.sites[0];
+  assert.equal(local.local.revision, imported.body.revision);
+  assert.equal(local.active, undefined);
+
+  const origin = app.startOrigin(0);
+  await once(origin, 'listening');
+  const response = await fetch(`http://127.0.0.1:${origin.address().port}/`, {
+    headers: { 'x-ncc-nsite': 'site' },
+  });
+  assert.equal(await response.text(), 'copied');
+  origin.closeAllConnections?.();
+  await new Promise((resolve) => origin.close(resolve));
+
+  await app.call('POST', '/:id/publish', { revision: imported.body.revision });
+  const failed = await app.idle();
+  assert.equal(failed.active, undefined);
+  assert.equal(failed.draft.status, 'retryable');
+  assert.equal(failed.local.revision, imported.body.revision);
+
+  const replacement = { title: 'Replacement', files: [file('/index.html', 'replacement')] };
+  assert.equal((await app.call('PUT', '/:id/stage', replacement)).status, 409);
+  const staged = await app.call('PUT', '/:id/stage', { ...replacement, replace: true });
+  assert.equal(staged.status, 200);
+  const replacing = (await app.call('GET', '')).body.sites[0];
+  assert.equal(replacing.local.revision, imported.body.revision);
+  assert.notEqual(replacing.draft.revision, imported.body.revision);
+
+  assert.equal((await app.call('DELETE', '/:id/draft', {})).status, 200);
+  const discarded = (await app.call('GET', '')).body.sites[0];
+  assert.equal(discarded.draft, null);
+  assert.equal(discarded.local.revision, imported.body.revision);
+});
+
+test('preserves the origin lineage from a source that is itself a copy', async (t) => {
+  const origin = `35128:${'d'.repeat(64)}:blog`;
+  const event = manifestEvent({
+    tags: [
+      ...manifestEvent().tags,
+      ['a', `35128:${'e'.repeat(64)}:parent`],
+      ['A', origin],
+    ],
+  });
+  const state = await fixture(t, {
+    nostr: {
+      decode: () => ({ type: 'npub', data: author }),
+      verifyEvent: (value) => value.id === event.id,
+    },
+    queryEvents: async (_relays, filter) => filter.kinds[0] === 10002 ? [] : [event],
+    downloadBlob: async () => Buffer.from('copied'),
+  });
+  const app = state.start();
+  const imported = await app.call('POST', '/:id/import', { address: originalSite });
+  await app.call('POST', '/:id/publish', { revision: imported.body.revision });
+  await app.idle();
+  const tags = state.events[0].tags;
+  assert.deepEqual(tags.find(([type]) => type === 'a'), ['a', `35128:${author}:source`]);
+  assert.deepEqual(tags.find(([type]) => type === 'A'), ['A', origin]);
 });

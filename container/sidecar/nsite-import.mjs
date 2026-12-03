@@ -149,6 +149,44 @@ function serversFrom(tags) {
   }))].slice(0, 8);
 }
 
+function relayUrl(value) {
+  if (typeof value !== 'string' || value.length > 2048) return null;
+  try {
+    const url = new URL(value);
+    if (!['wss:', 'ws:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) return null;
+    return url.href.replace(/\/+$/, '');
+  } catch {
+    return null;
+  }
+}
+
+export function relaysFrom(tags) {
+  return [...new Set(tags.flatMap(([type, value, marker]) => {
+    if (type !== 'r' || marker === 'read') return [];
+    const url = relayUrl(value);
+    return url ? [url] : [];
+  }))].slice(0, 20);
+}
+
+export async function findAuthorRelays(source, relays, { queryEvents, verifyEvent }) {
+  const { pubkey } = source;
+  const list = replaceable(
+    await queryEvents(relays, { kinds: [10002], authors: [pubkey], limit: 5 }),
+    pubkey, 10002, null, verifyEvent,
+  );
+  return list ? relaysFrom(list.tags) : [];
+}
+
+const LINEAGE = /^(?:15128|35128):[a-f0-9]{64}:[a-z0-9-]{0,13}$/;
+
+function lineageFrom(manifest) {
+  const { pubkey, kind, tags } = manifest;
+  const d = tags.find(([name]) => name === 'd')?.[1] ?? '';
+  const parent = `${kind}:${pubkey}:${d}`;
+  const origin = tags.find(([name]) => name === 'A')?.[1];
+  return { parent, origin: LINEAGE.test(origin) ? origin : parent };
+}
+
 export async function findNsiteManifest(source, relays, { queryEvents, verifyEvent }, eventId) {
   const { id, pubkey } = source;
   const kind = id ? 35128 : 15128;
@@ -177,5 +215,8 @@ export async function resolveNsiteImport(source, relays, dependencies, manifest)
   const files = manifest.tags.filter(([name]) => name === 'path').map(([, path, hash]) => ({
     path, hash: typeof hash === 'string' ? hash.toLowerCase() : hash, size: 0,
   }));
-  return { files, metadata, servers, eventId: manifest.id, createdAt: manifest.created_at };
+  return {
+    files, metadata, servers, eventId: manifest.id, createdAt: manifest.created_at,
+    ...lineageFrom(manifest),
+  };
 }
