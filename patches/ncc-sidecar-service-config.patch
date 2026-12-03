@@ -1,8 +1,71 @@
 diff --git i/src/routes/panel-services.js w/src/routes/panel-services.js
-index 5112d7f..26a61d2 100644
+index 5112d7f..31a9577 100644
 --- i/src/routes/panel-services.js
 +++ w/src/routes/panel-services.js
-@@ -1714,6 +1714,104 @@ export default async function panelServicesRoutes(server) {
+@@ -31,6 +31,7 @@ import { createNsites } from '../../nsites.mjs';
+ import { fromNsec as decodeOperatorNsec } from 'ncc-06-js';
+ import { finalizeEvent, getPublicKey, nip19 as nsiteNip19, SimplePool, verifyEvent } from 'nostr-tools';
+ import {
++  capabilitiesForRole,
+   createRestartCooldownTracker,
+   isHumanAdmin,
+   sanitizeLogsPayload,
+@@ -107,8 +108,10 @@ function composeServices(service) {
+ 
+ function findService(id) {
+   const services = getServices();
++  const alias = id === 'ditto-web' ? 'ditto' : id === 'ditto' ? 'ditto-web' : null;
+   return services.find((service) => service.service_id === id)
+     || services.find((service) => String(service.id) === String(id))
++    || (alias ? services.find((service) => service.service_id === alias) : null)
+     || null;
+ }
+ 
+@@ -1300,6 +1303,35 @@ export default async function panelServicesRoutes(server) {
+     if (!service) return reply.code(404).send({ error: 'Service not found' });
+ 
+     const compose = composeServices(service);
++    const isDryRun = request.query?.dryRun === '1' || request.body?.dryRun === true;
++    const cooldownRemainingSeconds = caller.role === 'admin'
++      ? 0
++      : agentRestartCooldown.remainingSeconds(service.id);
++
++    if (isDryRun) {
++      if (!compose.length) {
++        return { dryRun: true, serviceId: service.service_id, restartable: false, cooldownRemainingSeconds, reason: 'No container is mapped to this service' };
++      }
++      if (!AGENT_TOKEN) {
++        return { dryRun: true, serviceId: service.service_id, restartable: false, cooldownRemainingSeconds, reason: 'Host control agent is not configured' };
++      }
++      const query = encodeURIComponent(compose.join(','));
++      const data = await agentRequest(`/v1/containers?services=${query}`).catch(() => null);
++      const found = Array.isArray(data?.containers) ? data.containers : [];
++      return {
++        dryRun: true,
++        serviceId: service.service_id,
++        restartable: found.length > 0 && cooldownRemainingSeconds === 0,
++        containersFound: found.map((c) => ({ service: c.service, state: c.state, exitCode: c.exitCode ?? null })),
++        cooldownRemainingSeconds,
++        reason: found.length === 0
++          ? 'Container does not exist; agent cannot recreate missing containers'
++          : cooldownRemainingSeconds > 0
++            ? `Restart cooldown active (${cooldownRemainingSeconds}s remaining)`
++            : 'Ready to restart',
++      };
++    }
++
+     if (!compose.length) {
+       return reply.code(409).send({ error: 'No container is mapped to this service' });
+     }
+@@ -1312,6 +1344,7 @@ export default async function panelServicesRoutes(server) {
+         return reply.code(429).send({
+           error: `Agent restart cooldown active for ${service.name}; retry in ${cooldown.retryAfterSeconds}s`,
+           retryAfterSeconds: cooldown.retryAfterSeconds,
++          cooldownRemainingSeconds: cooldown.retryAfterSeconds,
+         });
+       }
+     }
+@@ -1714,6 +1747,174 @@ export default async function panelServicesRoutes(server) {
      };
    });
  
@@ -85,22 +148,92 @@ index 5112d7f..26a61d2 100644
 +    if (!AGENT_TOKEN) return reply.code(503).send({ error: 'Host control agent is not configured' });
 +
 +    const key = String(service.service_id || service.type || '').toLowerCase();
++    const isDryRun = request.query?.dryRun === '1' || request.body?.dryRun === true;
 +    try {
-+      const result = await agentRequest(`/v1/config/${encodeURIComponent(key)}`, {
++      const result = await agentRequest(`/v1/config/${encodeURIComponent(key)}${isDryRun ? '?dryRun=1' : ''}`, {
 +        method: 'PUT',
 +        body: request.body || {},
 +        timeoutMs: 120_000,
 +      });
-+      addLog('info', `Configuration updated for ${service.name}`, {
-+        serviceId: service.id,
-+        changedFields: result?.changedFields || [],
-+        role: caller.role,
-+        changedBy: caller.pubkey,
-+      });
++      if (!isDryRun) {
++        addLog('info', `Configuration updated for ${service.name}`, {
++          serviceId: service.id,
++          changedFields: result?.changedFields || [],
++          role: caller.role,
++          changedBy: caller.pubkey,
++        });
++      }
 +      return result;
 +    } catch (error) {
 +      const status = error?.status || 503;
 +      return reply.code(status).send({ error: error instanceof Error ? error.message : 'Could not update service config' });
++    }
++  });
++
++  server.get('/ncc-api/whoami', async (request, reply) => {
++    const caller = authorizePanelRequest(request, reply);
++    if (!caller) return;
++    return {
++      pubkey: caller.pubkey,
++      npub: nip19.npubEncode(caller.pubkey),
++      ...capabilitiesForRole(caller.role),
++    };
++  });
++
++  server.get('/ncc-api/audit', async (request, reply) => {
++    if (!authorizePanelRequest(request, reply)) return;
++    const limit = Math.min(200, Math.max(1, Number(request.query?.limit || 50) || 50));
++    const agentAudit = AGENT_TOKEN
++      ? await agentRequest(`/v1/audit?limit=${limit}`).catch(() => ({ events: [] }))
++      : { events: [] };
++    const sidecarLogs = (getLogs(limit) || []).filter((entry) => entry?.level === 'error' || entry?.level === 'warn');
++    return {
++      events: Array.isArray(agentAudit?.events) ? agentAudit.events : [],
++      recentWarningsAndErrors: sanitizeLogsPayload({ node: sidecarLogs }).node || [],
++    };
++  });
++
++  server.get('/ncc-api/escalations', async (request, reply) => {
++    if (!authorizePanelRequest(request, reply)) return;
++    if (!AGENT_TOKEN) return { escalations: [] };
++    const status = request.query?.status ? `?status=${encodeURIComponent(String(request.query.status))}` : '';
++    try {
++      return await agentRequest(`/v1/escalations${status}`);
++    } catch (error) {
++      return reply.code(error?.status || 503).send({ error: error instanceof Error ? error.message : 'Escalations unavailable' });
++    }
++  });
++
++  server.post('/ncc-api/escalations', async (request, reply) => {
++    const caller = authorizePanelRequest(request, reply);
++    if (!caller) return;
++    if (!AGENT_TOKEN) return reply.code(503).send({ error: 'Host control agent is not configured' });
++    try {
++      const created = await agentRequest('/v1/escalations', {
++        method: 'POST',
++        body: {
++          ...(request.body || {}),
++          createdBy: nip19.npubEncode(caller.pubkey),
++          role: caller.role,
++        },
++      });
++      reply.code(201);
++      return created;
++    } catch (error) {
++      return reply.code(error?.status || 503).send({ error: error instanceof Error ? error.message : 'Could not create escalation' });
++    }
++  });
++
++  server.patch('/ncc-api/escalations/:id', async (request, reply) => {
++    if (!authorizePanelRequest(request, reply)) return;
++    if (!AGENT_TOKEN) return reply.code(503).send({ error: 'Host control agent is not configured' });
++    try {
++      return await agentRequest(`/v1/escalations/${encodeURIComponent(request.params.id)}`, {
++        method: 'PATCH',
++        body: request.body || {},
++      });
++    } catch (error) {
++      return reply.code(error?.status || 503).send({ error: error instanceof Error ? error.message : 'Could not update escalation' });
 +    }
 +  });
 +

@@ -53,6 +53,22 @@ export function hasRequiredRole(callerRole, requiredRole) {
 }
 
 /**
+ * Capability flags for a resolved role string (returned by GET /ncc-api/whoami).
+ */
+export function capabilitiesForRole(role) {
+  const normalized = normalizeRole(role, 'admin') || 'admin';
+  return {
+    role: normalized,
+    capabilities: {
+      diagnose: hasRequiredRole(normalized, 'agent:diagnose'),
+      remediate: hasRequiredRole(normalized, 'agent:remediate'),
+      configure: hasRequiredRole(normalized, 'agent:configure'),
+      admin: hasRequiredRole(normalized, 'admin'),
+    },
+  };
+}
+
+/**
  * True only for full human admin keys (excludes agent:* keys).
  */
 export function isHumanAdmin(entry, rolesMap) {
@@ -82,6 +98,9 @@ export function requiredRoleForPanelRoute(method, rawUrl) {
       || path === '/ncc-api/settings'
       || path === '/ncc-api/catalogue'
       || path === '/ncc-api/catalogue/service'
+      || path === '/ncc-api/whoami'
+      || path === '/ncc-api/audit'
+      || path === '/ncc-api/escalations'
       || /^\/ncc-api\/services\/[^/]+\/logs$/.test(path)
       || /^\/ncc-api\/services\/[^/]+\/telemetry$/.test(path)
       || /^\/ncc-api\/services\/[^/]+\/config$/.test(path)
@@ -100,6 +119,9 @@ export function requiredRoleForPanelRoute(method, rawUrl) {
   }
 
   if (verb === 'POST') {
+    if (path === '/ncc-api/escalations') {
+      return 'agent:diagnose';
+    }
     if (
       /^\/ncc-api\/services\/[^/]+\/restart$/.test(path)
       || /^\/ncc-api\/services\/[^/]+\/republish$/.test(path)
@@ -120,18 +142,22 @@ export function requiredRoleForPanelRoute(method, rawUrl) {
 export function createRestartCooldownTracker(cooldownMs = DEFAULT_RESTART_COOLDOWN_MS) {
   const lastRestartAt = new Map();
 
+  const remainingSeconds = (serviceId, nowMs = Date.now()) => {
+    const key = String(serviceId || '').trim();
+    const prev = lastRestartAt.get(key);
+    if (typeof prev !== 'number') return 0;
+    const elapsed = nowMs - prev;
+    if (elapsed >= cooldownMs) return 0;
+    return Math.max(1, Math.ceil((cooldownMs - elapsed) / 1000));
+  };
+
   return {
+    remainingSeconds,
     checkAndRecord(serviceId, nowMs = Date.now()) {
       const key = String(serviceId || '').trim();
-      const prev = lastRestartAt.get(key);
-      if (typeof prev === 'number') {
-        const elapsed = nowMs - prev;
-        if (elapsed < cooldownMs) {
-          return {
-            allowed: false,
-            retryAfterSeconds: Math.max(1, Math.ceil((cooldownMs - elapsed) / 1000)),
-          };
-        }
+      const rem = remainingSeconds(key, nowMs);
+      if (rem > 0) {
+        return { allowed: false, retryAfterSeconds: rem };
       }
       lastRestartAt.set(key, nowMs);
       return { allowed: true, retryAfterSeconds: 0 };

@@ -2202,5 +2202,45 @@ export async function loadPanelMetrics(
   );
 }
 
+export interface PanelEscalation {
+  id: string;
+  status: 'open' | 'acknowledged' | 'resolved';
+  createdAt: string;
+  title: string;
+  severity: 'info' | 'warning' | 'critical';
+  serviceId: string | null;
+  summary: string;
+  recommendedAction: string | null;
+  createdBy: string | null;
+  role: string | null;
+}
+
+export async function listPanelEscalations(
+  base: string,
+  signer: PanelSigner,
+  signal?: AbortSignal,
+): Promise<PanelEscalation[]> {
+  const payload = await requestJson(base, signer, 'GET', '/escalations?status=open', undefined, signal);
+  const record = objectValue(payload);
+  return Array.isArray(record?.escalations) ? (record.escalations as PanelEscalation[]) : [];
+}
+
+export async function updatePanelEscalationStatus(
+  base: string,
+  signer: PanelSigner,
+  id: string,
+  status: 'open' | 'acknowledged' | 'resolved',
+): Promise<PanelEscalation | null> {
+  const payload = await requestJson(
+    base,
+    signer,
+    'PATCH',
+    `/escalations/${encodeURIComponent(id)}`,
+    { status },
+  );
+  const record = objectValue(payload);
+  return (record?.escalation as PanelEscalation) ?? null;
+}
+
 // Exported for the parser tests; the public API above is the supported surface.
 export { readCatalogue, readCatalogueEntry, readCatalogueService, readMetrics, readResult };

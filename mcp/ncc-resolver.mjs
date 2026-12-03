@@ -2,6 +2,7 @@
  * Resolve `ncc://<npub>/<service>` (or direct http/https URLs) to an
  * HTTP/HTTPS base URL + optional SHA-256 TLS certificate pin.
  */
+import './ws-shim.mjs';
 import crypto from 'node:crypto';
 import https from 'node:https';
 import { SimplePool, nip19, nip44, verifyEvent } from 'nostr-tools';
@@ -59,8 +60,15 @@ function tagValue(event, name) {
 
 function normalizeFingerprint(value) {
   if (typeof value !== 'string') return null;
-  const hex = value.replace(/[^0-9a-f]/gi, '').toLowerCase();
-  return hex.length === 64 ? hex : null;
+  const trimmed = value.trim().replace(/^sha256:/i, '');
+  if (!trimmed) return null;
+  const hex = trimmed.replace(/[:\s-]/g, '').toLowerCase();
+  if (HEX_64.test(hex)) return hex;
+  if (/^[A-Za-z0-9_-]{43}=?$/.test(trimmed) || /^[A-Za-z0-9+/]{43}=?$/.test(trimmed)) {
+    const buf = Buffer.from(trimmed.replace(/=+$/, ''), 'base64url');
+    if (buf.length === 32) return buf.toString('hex').toLowerCase();
+  }
+  return null;
 }
 
 function parseJsonSafe(raw) {
@@ -88,19 +96,25 @@ export function extractLocatorDetails(locatorEvent, anchorEvent, secretKeyBytes 
     for (const entry of parsed.endpoints) {
       const url = typeof entry === 'string' ? entry : entry?.url;
       if (typeof url === 'string' && (url.startsWith('https://') || url.startsWith('http://'))) {
-        endpoints.push(url.replace(/\/+$/, ''));
+        endpoints.push({
+          url: url.replace(/\/+$/, ''),
+          k: typeof entry === 'object' && entry
+            ? (entry.k || entry.tlsFingerprint || entry.fingerprint || entry.raw?.k || entry.raw?.tlsFingerprint)
+            : null,
+        });
       }
     }
   }
-  if (typeof parsed.url === 'string') endpoints.push(parsed.url.replace(/\/+$/, ''));
-  if (typeof parsed.endpoint === 'string') endpoints.push(parsed.endpoint.replace(/\/+$/, ''));
+  if (typeof parsed.url === 'string') endpoints.push({ url: parsed.url.replace(/\/+$/, ''), k: null });
+  if (typeof parsed.endpoint === 'string') endpoints.push({ url: parsed.endpoint.replace(/\/+$/, ''), k: null });
 
-  const httpsEndpoint = endpoints.find((u) => u.startsWith('https://') && !u.includes('.onion'));
-  const onionEndpoint = endpoints.find((u) => u.includes('.onion'));
-  const httpEndpoint = endpoints.find((u) => u.startsWith('http://') && !u.includes('.onion'));
+  const httpsEntry = endpoints.find((u) => u.url.startsWith('https://') && !u.url.includes('.onion'));
+  const onionEntry = endpoints.find((u) => u.url.includes('.onion'));
+  const httpEntry = endpoints.find((u) => u.url.startsWith('http://') && !u.url.includes('.onion'));
 
   const pin = normalizeFingerprint(
-    parsed.k
+    httpsEntry?.k
+    || parsed.k
     || parsed.fingerprint
     || parsed.certFingerprint
     || tagValue(anchorEvent, 'k')
@@ -108,9 +122,9 @@ export function extractLocatorDetails(locatorEvent, anchorEvent, secretKeyBytes 
   );
 
   return {
-    baseUrl: httpsEndpoint || httpEndpoint || onionEndpoint || null,
-    httpsEndpoint: httpsEndpoint || null,
-    onionEndpoint: onionEndpoint || null,
+    baseUrl: httpsEntry?.url || httpEntry?.url || onionEntry?.url || null,
+    httpsEndpoint: httpsEntry?.url || null,
+    onionEndpoint: onionEntry?.url || null,
     pin,
   };
 }
@@ -143,8 +157,16 @@ export async function resolveNccTarget(target, { relays = DEFAULT_RELAYS, secret
       .filter((ev) => verifyEvent(ev))
       .sort((a, b) => (b.created_at || 0) - (a.created_at || 0));
 
-    const locator = verified.find((ev) => ev.kind === 30058);
-    const anchor = verified.find((ev) => ev.kind === 30059);
+    const pickByDTag = (kind, preferredDTags) => {
+      for (const dTag of preferredDTags) {
+        const match = verified.find((ev) => ev.kind === kind && tagValue(ev, 'd') === dTag);
+        if (match) return match;
+      }
+      return verified.find((ev) => ev.kind === kind) || null;
+    };
+
+    const locator = pickByDTag(30058, [`${parsed.service}-locator`, parsed.service, 'addr']);
+    const anchor = pickByDTag(30059, [parsed.service, 'addr']);
     if (!locator) {
       throw new Error(`No verified kind 30058 locator found for ${parsed.service} on relays`);
     }

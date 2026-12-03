@@ -36,9 +36,11 @@ import { nccServiceAddress } from '@/lib/nccAddress';
 import {
   PanelApiError,
   type PanelAdminRole,
+  type PanelEscalation,
   addPanelAdmin,
   cadenceProblem,
   listPanelAdmins,
+  listPanelEscalations,
   loadPanelCatalogue,
   loadPanelCatalogueIcon,
   loadPanelCatalogueService,
@@ -63,6 +65,7 @@ import {
   savePanelCadence,
   savePanelIdentity,
   savePanelRelays,
+  updatePanelEscalationStatus,
   savePanelServiceConfig,
   savePanelServiceDomain,
   savePanelServiceVisibility,
@@ -927,13 +930,18 @@ export default function AdminPanel() {
   const [adminsToken, setAdminsToken] = useState(0);
   const [adminBusy, setAdminBusy] = useState(false);
   const [inviteNpub, setInviteNpub] = useState('');
-  const [inviteRole, setInviteRole] = useState<PanelAdminRole>('admin');
   const [inviteError, setInviteError] = useState('');
   const [inviteDone, setInviteDone] = useState('');
   const [inviteWarning, setInviteWarning] = useState('');
+  const [agentNpub, setAgentNpub] = useState('');
+  const [agentRole, setAgentRole] = useState<Exclude<PanelAdminRole, 'admin'>>('agent:diagnose');
+  const [agentError, setAgentError] = useState('');
+  const [agentDone, setAgentDone] = useState('');
   const [npanelStatus, setNpanelStatus] = useState<PanelNpanelStatus | null>(null);
   const [grantingPubkey, setGrantingPubkey] = useState<string | null>(null);
   const [confirmRemove, setConfirmRemove] = useState<string | null>(null);
+  const [escalations, setEscalations] = useState<PanelEscalation[]>([]);
+  const [escalationBusyId, setEscalationBusyId] = useState<string | null>(null);
 
   const [settings, setSettings] = useState<PanelSettings | null>(null);
   const [settingsState, setSettingsState] = useState<SettingsState>('idle');
@@ -1454,6 +1462,12 @@ export default function AdminPanel() {
 
     const controller = new AbortController();
 
+    listPanelEscalations(apiBase, user.signer, controller.signal)
+      .then((items) => {
+        if (!controller.signal.aborted) setEscalations(items);
+      })
+      .catch(() => {});
+
     loadPanelMetrics(apiBase, user.signer, controller.signal)
       .then((loaded) => {
         if (controller.signal.aborted) return;
@@ -1699,56 +1713,106 @@ export default function AdminPanel() {
     setLogsError('');
   };
 
-  const handleInvite = async (event: FormEvent) => {
-    event.preventDefault();
-    setInviteError('');
-    setInviteDone('');
-    setInviteWarning('');
+  const submitKeyAddition = async ({
+    rawValue,
+    role,
+    setError,
+    setDone,
+    setWarning,
+    clearInput,
+  }: {
+    rawValue: string;
+    role: PanelAdminRole;
+    setError: (msg: string) => void;
+    setDone: (msg: string) => void;
+    setWarning?: (msg: string) => void;
+    clearInput: () => void;
+  }) => {
+    setError('');
+    setDone('');
+    setWarning?.('');
 
-    const value = inviteNpub.trim();
+    const value = rawValue.trim();
     if (!pubkeyFromAdminInput(value)) {
-      setInviteError('Enter a valid npub (npub1…) or 64-character hex public key.');
+      setError('Enter a valid npub (npub1…) or 64-character hex public key.');
       return;
     }
     if (!apiBase || !user) {
-      setInviteError('The node admin API is not available.');
+      setError('The node admin API is not available.');
       return;
     }
 
     setAdminBusy(true);
     try {
-      const result = await addPanelAdmin(apiBase, user.signer, value, inviteRole);
+      const result = await addPanelAdmin(apiBase, user.signer, value, role);
       setAdmins(result.admins);
       setNpanelStatus(result.npanel ?? null);
       setAdminsState('ready');
-      setInviteNpub('');
+      clearInput();
       setConfirmRemove(null);
 
-      const roleText = inviteRole === 'admin' ? 'Admin' : `Agent (${inviteRole.replace('agent:', '')})`;
+      const roleText = role === 'admin' ? 'Admin' : `Agent (${role.replace('agent:', '')})`;
       const added = result.added
-        ? `${roleText} key added${result.inviteSent ? ' and the sidecar sent an invite' : ''}.`
+        ? `${roleText} key added${result.inviteSent && role === 'admin' ? ' and the sidecar sent an invite' : ''}.`
         : `${roleText} key updated.`;
       const npanel = result.npanel;
-      if (npanel?.configured && npanel.synced === false) {
-        setInviteDone(added);
-        setInviteWarning(npanelProblem(npanel));
+      if (role === 'admin' && npanel?.configured && npanel.synced === false) {
+        setDone(added);
+        setWarning?.(npanelProblem(npanel));
         notify('Admin saved; npanel access was not granted');
       } else {
-        const message = npanel?.synced
+        const message = role === 'admin' && npanel?.synced
           ? `${added} Npanel admin access granted.`
           : added;
-        setInviteDone(message);
+        setDone(message);
         notify(message);
       }
     } catch (error) {
-      setInviteError(error instanceof Error ? error.message : 'Could not add the key');
+      setError(error instanceof Error ? error.message : 'Could not add the key');
     } finally {
       setAdminBusy(false);
     }
   };
 
+  const handleInvite = async (event: FormEvent) => {
+    event.preventDefault();
+    await submitKeyAddition({
+      rawValue: inviteNpub,
+      role: 'admin',
+      setError: setInviteError,
+      setDone: setInviteDone,
+      setWarning: setInviteWarning,
+      clearInput: () => setInviteNpub(''),
+    });
+  };
+
+  const handleAddAgent = async (event: FormEvent) => {
+    event.preventDefault();
+    await submitKeyAddition({
+      rawValue: agentNpub,
+      role: agentRole,
+      setError: setAgentError,
+      setDone: setAgentDone,
+      clearInput: () => setAgentNpub(''),
+    });
+  };
+
   // Re-posting an existing admin is how a npanel grant is retried; the
   // sidecar skips the duplicate invite and only runs the sync.
+  const handleUpdateEscalation = async (id: string, status: 'acknowledged' | 'resolved') => {
+    if (!apiBase || !user) return;
+    setEscalationBusyId(id);
+    try {
+      await updatePanelEscalationStatus(apiBase, user.signer, id, status);
+      setEscalations((prev) => prev.filter((item) => item.id !== id));
+      notify(`Escalation ${status}`);
+    } catch (error) {
+      notify(error instanceof Error ? error.message : 'Could not update escalation');
+    } finally {
+      setEscalationBusyId(null);
+    }
+  };
+
   const handleGrantNpanel = async (admin: PanelAdmin) => {
     if (!apiBase || !user) return;
 
@@ -2553,9 +2617,11 @@ export default function AdminPanel() {
   const releaseHomepage = selectedRelease ? safeLink(selectedRelease.homepage) : null;
   const releaseSupport = selectedRelease ? safeLink(selectedRelease.supportUrl) : null;
 
-  const adminRows: PanelAdmin[] = admins ?? (operatorNpub
+  const allAccessRows: PanelAdmin[] = admins ?? (operatorNpub
     ? [{ npub: operatorNpub, pubkey: operatorPubkey ?? '', status: 'active', createdAt: null }]
     : []);
+  const adminRows = allAccessRows.filter((entry) => (entry.role ?? 'admin') === 'admin');
+  const agentRows = allAccessRows.filter((entry) => (entry.role ?? 'admin') !== 'admin');
   const apiAvailable = Boolean(apiBase);
   const adminsLoading = Boolean(apiAvailable && authorized && admins === null && adminsState !== 'error');
   const canManageAdmins = Boolean(apiAvailable && authorized && user && admins !== null);
@@ -4008,7 +4074,7 @@ export default function AdminPanel() {
                   {settingsUnavailable && <span className="inactive-badge">INACTIVE</span>}
                 </div>
                 <form onSubmit={handleInvite}>
-                  <label htmlFor="admin-npub">PUBLIC KEY &amp; ROLE</label>
+                  <label htmlFor="admin-npub">ADMIN PUBLIC KEY</label>
                   <div className="invite-input-row">
                     <input
                       id="admin-npub"
@@ -4024,24 +4090,13 @@ export default function AdminPanel() {
                       spellCheck={false}
                       disabled={!canManageAdmins || adminBusy}
                     />
-                    <select
-                      aria-label="Key role"
-                      value={inviteRole}
-                      onChange={(event) => setInviteRole(event.target.value as PanelAdminRole)}
-                      disabled={!canManageAdmins || adminBusy}
-                    >
-                      <option value="admin">Admin (full)</option>
-                      <option value="agent:diagnose">Agent (diagnose)</option>
-                      <option value="agent:remediate">Agent (remediate)</option>
-                      <option value="agent:configure">Agent (configure)</option>
-                    </select>
                     <button
                       className="button-primary"
                       type="submit"
                       disabled={!canManageAdmins || adminBusy || inviteNpub.trim().length === 0}
                     >
                       {adminBusy ? <span className="button-spinner" /> : <Plus size={15} />}
-                      {adminBusy ? 'Adding…' : inviteRole === 'admin' ? 'Add admin' : 'Add agent'}
+                      {adminBusy ? 'Adding…' : 'Add admin'}
                     </button>
                   </div>
                   {inviteError && (
@@ -4053,7 +4108,148 @@ export default function AdminPanel() {
                   {inviteDone && (
                     <p className="invite-success"><Check size={12} /> {inviteDone}</p>
                   )}
-                  <small><LockKeyhole size={12} /> Public key only. Never enter or share a private key here.</small>
+                  <small><LockKeyhole size={12} /> Public key only. For AI agents, use the AI Agents section below.</small>
+                </form>
+              </section>
+
+              <section className="admin-section">
+                <div className="section-heading">
+                  <div>
+                    <h2>AI Agents <span className="count-chip">{agentRows.length}</span></h2>
+                    <p>Scoped NIP-98 keys for external AI agents (<code>ncc-mcp</code>). Agents cannot manage admins, rotate keys, or run full upgrades.</p>
+                  </div>
+                </div>
+
+                <div className="admin-table">
+                  <div className="admin-table-head"><span>AGENT</span><span>ROLE</span><span>ADDED</span><span /></div>
+                  {agentRows.length === 0 ? (
+                    <div className="admin-table-row">
+                      <div className="admin-person">
+                        <span>
+                          <strong>No AI agent keys configured</strong>
+                          <small>Add an agent npub below with Diagnose, Remediate, or Configure access.</small>
+                        </span>
+                      </div>
+                      <span />
+                      <span />
+                      <span />
+                    </div>
+                  ) : agentRows.map((agent) => {
+                    const removable = Boolean(admins && apiAvailable);
+                    const confirm = confirmRemove === agent.pubkey;
+                    const role = agent.role ?? 'agent:diagnose';
+                    const roleLabel = role === 'agent:remediate'
+                      ? 'Agent · Remediate'
+                      : role === 'agent:configure'
+                        ? 'Agent · Configure'
+                        : 'Agent · Diagnose';
+
+                    return (
+                      <div className="admin-table-row" key={agent.pubkey || agent.npub}>
+                        <div className="admin-person">
+                          <span className="admin-avatar blue">{initials(agent.npub)}</span>
+                          <span>
+                            <strong>{roleLabel}</strong>
+                            <small>
+                              {shortNpub(agent.npub)}
+                              <button
+                                aria-label={`Copy ${roleLabel.toLowerCase()} npub`}
+                                onClick={() => copy(agent.npub, `${roleLabel} npub`)}
+                              >
+                                <Copy size={12} />
+                              </button>
+                            </small>
+                          </span>
+                        </div>
+                        <span className="admin-access">
+                          <span className="admin-state">
+                            <i />{roleLabel}
+                          </span>
+                        </span>
+                        <span className="admin-added">{addedLabel(agent.createdAt)}</span>
+                        {removable ? (
+                          <button
+                            className={`icon-quiet ${confirm ? 'danger' : ''}`}
+                            type="button"
+                            disabled={adminBusy}
+                            aria-label={confirm ? 'Confirm removing this agent' : 'Remove this agent'}
+                            title={confirm ? 'Click again to remove this agent' : 'Remove this agent'}
+                            onClick={() => handleRemove(agent.pubkey)}
+                          >
+                            <Trash2 size={16} />
+                          </button>
+                        ) : (
+                          <button
+                            className="icon-quiet"
+                            type="button"
+                            disabled
+                            aria-label="Agent actions unavailable"
+                            title="Load the admin list to manage keys"
+                          >
+                            <MoreHorizontal size={18} />
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+
+              <section className="invite-card">
+                <div className="invite-heading">
+                  <span className="invite-icon"><Plus size={18} /></span>
+                  <div>
+                    <h2>Add an AI agent</h2>
+                    <p>
+                      {apiAvailable
+                        ? 'Grant a scoped NIP-98 role to Claude Code, Codex, Antigravity, Hermes, or OpenCode.'
+                        : 'Adding an agent key needs the sidecar admin API, which this node does not serve yet.'}
+                    </p>
+                  </div>
+                  {settingsUnavailable && <span className="inactive-badge">INACTIVE</span>}
+                </div>
+                <form onSubmit={handleAddAgent}>
+                  <label htmlFor="agent-npub">AGENT PUBLIC KEY &amp; ROLE</label>
+                  <div className="invite-input-row">
+                    <input
+                      id="agent-npub"
+                      value={agentNpub}
+                      onChange={(event) => {
+                        setAgentNpub(event.target.value);
+                        setAgentDone('');
+                        setAgentError('');
+                      }}
+                      placeholder="npub1…"
+                      autoComplete="off"
+                      spellCheck={false}
+                      disabled={!canManageAdmins || adminBusy}
+                    />
+                    <select
+                      aria-label="Agent role"
+                      value={agentRole}
+                      onChange={(event) => setAgentRole(event.target.value as Exclude<PanelAdminRole, 'admin'>)}
+                      disabled={!canManageAdmins || adminBusy}
+                    >
+                      <option value="agent:diagnose">Agent (diagnose)</option>
+                      <option value="agent:remediate">Agent (remediate)</option>
+                      <option value="agent:configure">Agent (configure)</option>
+                    </select>
+                    <button
+                      className="button-primary"
+                      type="submit"
+                      disabled={!canManageAdmins || adminBusy || agentNpub.trim().length === 0}
+                    >
+                      {adminBusy ? <span className="button-spinner" /> : <Plus size={15} />}
+                      {adminBusy ? 'Adding…' : 'Add agent'}
+                    </button>
+                  </div>
+                  {agentError && (
+                    <p className="invite-error" role="alert"><CircleAlert size={12} /> {agentError}</p>
+                  )}
+                  {agentDone && (
+                    <p className="invite-success"><Check size={12} /> {agentDone}</p>
+                  )}
+                  <small><LockKeyhole size={12} /> Public key only. Agent keys are excluded from private service encryption and full admin actions.</small>
                 </form>
               </section>
 

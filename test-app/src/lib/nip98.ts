@@ -39,7 +39,7 @@ function nonce(): string {
   return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
-export type Nip98Method = 'GET' | 'POST' | 'PUT' | 'DELETE';
+export type Nip98Method = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 
 /** Build the `Authorization` header for one admin API request. */
 export async function nip98Authorization(

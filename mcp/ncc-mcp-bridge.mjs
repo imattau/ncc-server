@@ -6,6 +6,7 @@
  *   ncc-mcp                         Start stdio MCP server
  *   ncc-mcp init [--target <uri>]   Generate agent keypair & print/write MCP config
  */
+import './ws-shim.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -97,6 +98,41 @@ function normalizeServiceIds(serviceId, serviceIds, fallback = []) {
   }
   const unique = [...new Set(list)];
   return unique.length ? unique : fallback;
+}
+
+function classifyServiceActionability(svc) {
+  if (!svc || svc.health === 'healthy') {
+    return { actionability: 'healthy', actionabilityReason: null };
+  }
+  const c = svc.container || null;
+  if (!c || c.state === 'missing' || (!c.id && !c.state && svc.restartable === false)) {
+    return {
+      actionability: 'needs_human',
+      actionabilityReason: 'Container does not exist; agent cannot recreate missing containers (escalate to operator)',
+    };
+  }
+  if (c.oomKilled) {
+    return {
+      actionability: svc.restartable ? 'restartable' : 'needs_human',
+      actionabilityReason: `Container was OOM-killed (exit ${c.exitCode ?? '?'}${c.finishedAt ? ` at ${c.finishedAt}` : ''})`,
+    };
+  }
+  if (typeof c.exitCode === 'number' && c.exitCode !== 0 && c.state !== 'running') {
+    return {
+      actionability: svc.restartable ? 'restartable' : 'needs_human',
+      actionabilityReason: `Container exited with code ${c.exitCode}${c.finishedAt ? ` at ${c.finishedAt}` : ''}${c.error ? `: ${c.error}` : ''}`,
+    };
+  }
+  if (c.state && c.state !== 'running') {
+    return {
+      actionability: svc.restartable ? 'restartable' : 'needs_human',
+      actionabilityReason: `Container state is '${c.state}'${c.finishedAt ? ` since ${c.finishedAt}` : ''}`,
+    };
+  }
+  return {
+    actionability: svc.restartable ? 'restartable' : 'needs_human',
+    actionabilityReason: svc.reason || 'Service probe failed while container is running',
+  };
 }
 
 async function runBatch(ids, fn) {
@@ -253,7 +289,7 @@ async function main() {
 
   const server = new McpServer({
     name: 'ncc-server',
-    version: '0.1.1',
+    version: '0.1.2',
   });
 
   server.resource(
@@ -290,31 +326,60 @@ async function main() {
   );
 
   server.tool(
+    'ncc_whoami',
+    'Inspect the authenticated agent identity (pubkey, npub, assigned role, and capability flags) before attempting actions.',
+    {},
+    safeTool(async () => textResult(await callApi('GET', '/whoami'))),
+  );
+
+  server.tool(
     'ncc_health_summary',
-    'Get a structured health diagnosis of all ncc-server services, host CPU/RAM/disk metrics, published Nostr records, and available upgrades.',
+    'Get a structured health diagnosis of all ncc-server services (including exit codes, actionability, and host CPU/RAM/disk alerts/history), published Nostr records + relays, open escalations, and available upgrades.',
     {},
     safeTool(async () => {
-      const [services, metrics, records, upgrade] = await Promise.all([
+      const [services, metrics, records, upgrade, escalations] = await Promise.all([
         callApi('GET', '/services'),
         callApi('GET', '/metrics').catch((e) => ({ error: e.message })),
         callApi('GET', '/records').catch((e) => ({ error: e.message })),
         callApi('GET', '/upgrade').catch((e) => ({ error: e.message })),
+        callApi('GET', '/escalations?status=open').catch(() => ({ escalations: [] })),
       ]);
-      const list = Array.isArray(services?.services) ? services.services : [];
-      const issues = list
+      const list = (Array.isArray(services?.services) ? services.services : []).map((svc) => ({
+        ...svc,
+        ...classifyServiceActionability(svc),
+      }));
+      const serviceIssues = list
         .filter((s) => s.health !== 'healthy')
-        .map((s) => ({ id: s.id, name: s.name, health: s.health, reason: s.reason || s.container?.state || null }));
+        .map((s) => ({
+          kind: 'service',
+          id: s.id,
+          name: s.name,
+          health: s.health,
+          actionability: s.actionability,
+          reason: s.actionabilityReason || s.reason || s.container?.state || null,
+        }));
+      const hostAlerts = (Array.isArray(metrics?.alerts) ? metrics.alerts : []).map((a) => ({
+        kind: 'host_metric',
+        id: a.resource,
+        name: `Host ${a.resource}`,
+        health: a.severity,
+        actionability: 'needs_human',
+        reason: a.message,
+      }));
+      const issues = [...serviceIssues, ...hostAlerts];
 
       return textResult({
         summary: {
           totalServices: list.length,
           issueCount: issues.length,
+          openEscalations: Array.isArray(escalations?.escalations) ? escalations.escalations.length : 0,
           issues,
         },
         services: list,
         metrics,
         recordsSummary: records?.error ? records : {
           relayCount: Array.isArray(records?.relays) ? records.relays.length : 0,
+          relays: Array.isArray(records?.relays) ? records.relays : [],
           recordCount: Array.isArray(records?.records) ? records.records.length : 0,
         },
         upgrade: upgrade?.error ? upgrade : {
@@ -381,18 +446,20 @@ async function main() {
 
   server.tool(
     'ncc_restart_service',
-    'Restart the container(s) for one or more ncc-server services (requires agent:remediate role; subject to 5-minute per-service cooldown).',
+    'Restart the container(s) for one or more ncc-server services (requires agent:remediate role; subject to 5-minute per-service cooldown). Set dryRun=true to preview restartability and remaining cooldown without restarting.',
     {
       serviceId: z.string().min(1).optional().describe('Single service ID to restart'),
       serviceIds: z.array(z.string().min(1)).min(1).max(8).optional().describe('Batch of service IDs to restart'),
+      dryRun: z.boolean().optional().describe('If true, preview restartability and cooldownRemainingSeconds without restarting'),
     },
-    safeTool(async ({ serviceId, serviceIds }) => {
+    safeTool(async ({ serviceId, serviceIds, dryRun }) => {
       const ids = normalizeServiceIds(serviceId, serviceIds);
       if (!ids.length) return textResult({ error: 'Provide serviceId or serviceIds' }, true);
+      const suffix = dryRun ? '?dryRun=1' : '';
       if (ids.length === 1) {
-        return textResult(await callApi('POST', `/services/${encodeURIComponent(ids[0])}/restart`, {}));
+        return textResult(await callApi('POST', `/services/${encodeURIComponent(ids[0])}/restart${suffix}`, dryRun ? { dryRun: true } : {}));
       }
-      return textResult({ results: await runBatch(ids, (id) => callApi('POST', `/services/${encodeURIComponent(id)}/restart`, {})) });
+      return textResult({ results: await runBatch(ids, (id) => callApi('POST', `/services/${encodeURIComponent(id)}/restart${suffix}`, dryRun ? { dryRun: true } : {})) });
     }),
   );
 
@@ -415,10 +482,14 @@ async function main() {
 
   server.tool(
     'ncc_prune_images',
-    'Prune unused older bundle image tags while keeping the previous release tag for rollback (requires agent:remediate role).',
-    {},
-    safeTool(async () => {
-      const result = await callApi('POST', '/images/prune', { keepPrevious: true });
+    'Prune unused older bundle image tags while keeping the previous release tag for rollback (requires agent:remediate role). Set dryRun=true to preview candidates and reclaimable bytes.',
+    {
+      dryRun: z.boolean().optional().describe('If true, preview prune candidates without deleting images'),
+    },
+    safeTool(async ({ dryRun }) => {
+      const result = dryRun
+        ? await callApi('GET', '/images/prune?previous=1')
+        : await callApi('POST', '/images/prune', { keepPrevious: true });
       return textResult(result);
     }),
   );
@@ -457,15 +528,39 @@ async function main() {
 
   server.tool(
     'ncc_update_service_config',
-    'Modify allowlisted configuration settings for blossom, search, or relay and recreate the affected container(s) (requires agent:configure role).',
+    'Modify allowlisted configuration settings for blossom, search, or relay and recreate the affected container(s) (requires agent:configure role). Set dryRun=true to validate and preview changes without applying.',
     {
       serviceId: z.string().min(1).describe('Service ID (blossom, search, or relay)'),
       settings: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).describe('Key-value map of allowlisted settings to update'),
+      dryRun: z.boolean().optional().describe('If true, validate and preview the config diff without writing .env or recreating containers'),
     },
-    safeTool(async ({ serviceId, settings }) => {
-      const result = await callApi('PUT', `/services/${encodeURIComponent(serviceId)}/config`, settings);
+    safeTool(async ({ serviceId, settings, dryRun }) => {
+      const suffix = dryRun ? '?dryRun=1' : '';
+      const result = await callApi('PUT', `/services/${encodeURIComponent(serviceId)}/config${suffix}`, settings);
       return textResult(result);
     }),
+  );
+
+  server.tool(
+    'ncc_audit_log',
+    'Fetch recent audit events (restarts, image prunes, configuration changes, operator escalations) and sanitized warnings/errors.',
+    {
+      limit: z.number().int().min(1).max(200).default(50).describe('Maximum audit events to return (1-200)'),
+    },
+    safeTool(async ({ limit }) => textResult(await callApi('GET', `/audit?limit=${limit}`))),
+  );
+
+  server.tool(
+    'ncc_escalate_to_operator',
+    'Create a durable operator escalation ticket visible in the Admin Panel when an issue requires human intervention (missing container, disk/CPU saturation, Tier 2 changes).',
+    {
+      title: z.string().min(3).max(140).describe('Short summary of the issue for the operator'),
+      severity: z.enum(['info', 'warning', 'critical']).default('warning').describe('Severity level'),
+      serviceId: z.string().min(1).optional().describe('Affected service ID if applicable'),
+      summary: z.string().min(5).max(1000).describe('Observed symptoms, exit codes, metrics, or log evidence'),
+      recommendedAction: z.string().max(400).optional().describe('Suggested next step for the human operator'),
+    },
+    safeTool(async (payload) => textResult(await callApi('POST', '/escalations', payload))),
   );
 
   const transport = new StdioServerTransport();

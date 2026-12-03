@@ -70,6 +70,21 @@ test('extractLocatorDetails extracts endpoints, TLS pin, and decrypts private lo
   const privDetails = extractLocatorDetails(privateLocator, null, agentSk);
   assert.equal(privDetails.baseUrl, 'https://198.51.100.2:8448');
   assert.equal(privDetails.pin, pin);
+
+  // Base64url endpoint k fingerprint (as published by ncc-sidecar)
+  const rawBytes = Buffer.from('0123456789abcdef'.repeat(4), 'hex');
+  const b64u = rawBytes.toString('base64url');
+  const b64uLocator = finalizeEvent({
+    kind: 30058,
+    created_at: 1_700_000_002,
+    tags: [['d', 'admin-locator']],
+    content: JSON.stringify({
+      endpoints: [{ url: 'https://107.172.95.232:8448/', k: b64u }],
+    }),
+  }, nodeSk);
+  const b64uDetails = extractLocatorDetails(b64uLocator, null, null);
+  assert.equal(b64uDetails.baseUrl, 'https://107.172.95.232:8448');
+  assert.equal(b64uDetails.pin, rawBytes.toString('hex'));
 });
 
 test('decodeAgentNsec and buildNip98Header produce valid kind 27235 NIP-98 headers', () => {

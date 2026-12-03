@@ -25,7 +25,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { timingSafeEqual } from 'node:crypto';
+import { randomUUID, timingSafeEqual } from 'node:crypto';
 
 import {
   buildUpgradeRequest,
@@ -82,6 +82,101 @@ const CADDY_RELOAD_TIMEOUT_MS = 20_000;
 const BUNDLE_ENV_FILE = process.env.NCC_BUNDLE_ENV_FILE || '/var/lib/ncc-server/.env';
 const DITTO_ENV_FILE = process.env.NCC_DITTO_ENV_FILE || '/var/lib/ncc-server/ditto-relay.env';
 const BLOSSOM_DATA_DIR = process.env.NCC_BLOSSOM_DATA_DIR || '/var/lib/blossom';
+const METRICS_HISTORY_INTERVAL_MS = 60_000;
+const METRICS_HISTORY_LIMIT = 60;
+const metricsHistory = [];
+let lastMetricsSampleAt = 0;
+
+function computeMetricAlerts(metrics) {
+  const alerts = [];
+  const cpuPct = metrics?.cpu?.usagePercent;
+  if (typeof cpuPct === 'number') {
+    if (cpuPct >= 98) {
+      alerts.push({ resource: 'cpu', severity: 'critical', value: cpuPct, threshold: 98, message: `Host CPU usage critical (${cpuPct}%)` });
+    } else if (cpuPct >= 90) {
+      alerts.push({ resource: 'cpu', severity: 'warning', value: cpuPct, threshold: 90, message: `Host CPU usage high (${cpuPct}%)` });
+    }
+  }
+  const memPct = metrics?.memory?.usedPercent;
+  if (typeof memPct === 'number') {
+    if (memPct >= 95) {
+      alerts.push({ resource: 'memory', severity: 'critical', value: memPct, threshold: 95, message: `Host memory usage critical (${memPct}%)` });
+    } else if (memPct >= 85) {
+      alerts.push({ resource: 'memory', severity: 'warning', value: memPct, threshold: 85, message: `Host memory usage high (${memPct}%)` });
+    }
+  }
+  const diskPct = metrics?.storage?.usedPercent;
+  if (typeof diskPct === 'number') {
+    if (diskPct >= 95) {
+      alerts.push({ resource: 'storage', severity: 'critical', value: diskPct, threshold: 95, message: `Host disk usage critical (${diskPct}%)` });
+    } else if (diskPct >= 85) {
+      alerts.push({ resource: 'storage', severity: 'warning', value: diskPct, threshold: 85, message: `Host disk usage high (${diskPct}%)` });
+    }
+  }
+  return alerts;
+}
+
+function recordMetricsSample(metrics) {
+  const now = Date.now();
+  if (now - lastMetricsSampleAt < METRICS_HISTORY_INTERVAL_MS && metricsHistory.length > 0) return;
+  lastMetricsSampleAt = now;
+  metricsHistory.push({
+    collectedAt: metrics.collectedAt,
+    cpuPercent: metrics.cpu?.usagePercent ?? null,
+    load1: metrics.cpu?.load1 ?? null,
+    memoryPercent: metrics.memory?.usedPercent ?? null,
+    storagePercent: metrics.storage?.usedPercent ?? null,
+  });
+  if (metricsHistory.length > METRICS_HISTORY_LIMIT) {
+    metricsHistory.splice(0, metricsHistory.length - METRICS_HISTORY_LIMIT);
+  }
+}
+
+function stateFilePath(filename) {
+  try {
+    if (fs.existsSync(UPGRADE_STATE_DIR)) {
+      fs.accessSync(UPGRADE_STATE_DIR, fs.constants.W_OK);
+      return path.join(UPGRADE_STATE_DIR, filename);
+    }
+  } catch {
+    // fall through to tmpdir
+  }
+  return path.join(os.tmpdir(), `ncc-${filename}`);
+}
+
+const MAX_AUDIT_ENTRIES = 200;
+const MAX_ESCALATIONS = 50;
+
+function readStateArray(filename) {
+  const file = stateFilePath(filename);
+  try {
+    if (!fs.existsSync(file)) return [];
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeStateArray(filename, items) {
+  const file = stateFilePath(filename);
+  fs.writeFileSync(file, JSON.stringify(items, null, 2), 'utf8');
+}
+
+function recordAuditEvent(entry) {
+  try {
+    const items = readStateArray('agent-audit.json');
+    items.unshift({
+      id: randomUUID(),
+      timestamp: new Date().toISOString(),
+      ...entry,
+    });
+    if (items.length > MAX_AUDIT_ENTRIES) items.length = MAX_AUDIT_ENTRIES;
+    writeStateArray('agent-audit.json', items);
+  } catch {
+    // Non-fatal
+  }
+}
 
 /**
  * The images this bundle ships. A caller cannot name an arbitrary image or
@@ -458,8 +553,14 @@ function cachedMetrics() {
 
   metricsInFlight = collectMetrics()
     .then((value) => {
-      metricsCache = { at: Date.now(), value };
-      return value;
+      recordMetricsSample(value);
+      const enriched = {
+        ...value,
+        alerts: computeMetricAlerts(value),
+        history: metricsHistory.slice(-15),
+      };
+      metricsCache = { at: Date.now(), value: enriched };
+      return enriched;
     })
     .finally(() => {
       metricsInFlight = null;
@@ -536,6 +637,12 @@ async function projectContainers() {
       container.health = state.Health?.Status || null;
       container.restartCount = Number.isInteger(detail?.RestartCount) ? detail.RestartCount : 0;
       container.startedAt = state.StartedAt || null;
+      container.exitCode = Number.isInteger(state.ExitCode) ? state.ExitCode : null;
+      container.oomKilled = Boolean(state.OOMKilled);
+      container.error = typeof state.Error === 'string' && state.Error ? state.Error : null;
+      container.finishedAt = typeof state.FinishedAt === 'string' && !state.FinishedAt.startsWith('0001-')
+        ? state.FinishedAt
+        : null;
       // Config.Image is the tag the container was created from; Image is the
       // resolved image ID, which is what an update compares against.
       if (typeof detail?.Config?.Image === 'string') container.image = detail.Config.Image;
@@ -867,6 +974,13 @@ async function handlePrune(request, response) {
     console.log(
       `[node-agent] image clean-up removed ${removed.length} tag(s), failed ${failed.length}, freed ${freedBytes ?? 'unknown'} bytes`,
     );
+    recordAuditEvent({
+      action: 'prune_images',
+      keepPrevious,
+      removedCount: removed.length,
+      failedCount: failed.length,
+      freedBytes,
+    });
 
     sendJson(response, 200, {
       project: PROJECT,
@@ -977,8 +1091,10 @@ async function handleRestart(request, response) {
         .then((result) => {
           if (result.status >= 400) {
             console.warn(`[node-agent] restart ${container.name} returned HTTP ${result.status}`);
+            recordAuditEvent({ action: 'restart', service: container.service, ok: false, detail: `HTTP ${result.status}` });
           } else {
             console.log(`[node-agent] restarted ${container.name} (${container.service})`);
+            recordAuditEvent({ action: 'restart', service: container.service, ok: true });
           }
         })
         .catch((error) => {
@@ -1647,7 +1763,7 @@ async function handleGetServiceConfig(response, serviceId) {
   sendJson(response, 200, config);
 }
 
-async function handleUpdateServiceConfig(request, response, serviceId) {
+async function handleUpdateServiceConfig(request, response, serviceId, url) {
   let body;
   try {
     body = await readBody(request);
@@ -1664,9 +1780,27 @@ async function handleUpdateServiceConfig(request, response, serviceId) {
     return;
   }
 
+  const dryRun = url?.searchParams?.get('dryRun') === '1' || body?.dryRun === true;
   const filePath = envFileForKind(plan.file);
   if (!fs.existsSync(filePath)) {
     sendJson(response, 503, { error: `Configuration file ${filePath} is not mounted` });
+    return;
+  }
+
+  if (dryRun) {
+    const currentEnv = parseEnvText(fs.readFileSync(filePath, 'utf8'));
+    const currentConfig = readAllowedServiceConfig(serviceId, currentEnv);
+    const proposedEnv = { ...currentEnv, ...plan.envUpdates };
+    const proposedConfig = readAllowedServiceConfig(serviceId, proposedEnv);
+    sendJson(response, 200, {
+      dryRun: true,
+      valid: true,
+      service: serviceId,
+      changedFields: plan.changedFields,
+      recreateServices: plan.recreateServices,
+      current: currentConfig,
+      proposed: proposedConfig,
+    });
     return;
   }
 
@@ -1712,6 +1846,13 @@ async function handleUpdateServiceConfig(request, response, serviceId) {
   }
 
   const updatedView = readAllowedServiceConfig(serviceId, parseEnvText(fs.readFileSync(filePath, 'utf8')));
+  recordAuditEvent({
+    action: 'config_update',
+    service: serviceId,
+    changedFields: plan.changedFields,
+    recreateServices: plan.recreateServices,
+    ok: true,
+  });
   sendJson(response, 200, {
     ...updatedView,
     changedFields: plan.changedFields,
@@ -1884,6 +2025,82 @@ const server = http.createServer(async (request, response) => {
       await handleUpgradeStatus(response);
       return;
     }
+    if (request.method === 'GET' && url.pathname === '/v1/audit') {
+      const limit = Math.min(200, Math.max(1, Number(url.searchParams.get('limit') || 50) || 50));
+      const events = readStateArray('agent-audit.json').slice(0, limit);
+      sendJson(response, 200, { events });
+      return;
+    }
+    if (request.method === 'POST' && url.pathname === '/v1/audit') {
+      const body = await readBody(request).catch(() => ({}));
+      if (typeof body?.action === 'string' && body.action.trim()) {
+        recordAuditEvent({
+          action: body.action.trim().slice(0, 64),
+          service: typeof body.service === 'string' ? body.service.slice(0, 64) : undefined,
+          actor: typeof body.actor === 'string' ? body.actor.slice(0, 80) : undefined,
+          role: typeof body.role === 'string' ? body.role.slice(0, 32) : undefined,
+          ok: body.ok !== false,
+          detail: typeof body.detail === 'string' ? body.detail.slice(0, 300) : undefined,
+        });
+      }
+      sendJson(response, 201, { ok: true });
+      return;
+    }
+    if (request.method === 'GET' && url.pathname === '/v1/escalations') {
+      const statusFilter = url.searchParams.get('status');
+      const items = readStateArray('agent-escalations.json');
+      const filtered = statusFilter ? items.filter((e) => e.status === statusFilter) : items;
+      sendJson(response, 200, { escalations: filtered });
+      return;
+    }
+    if (request.method === 'POST' && url.pathname === '/v1/escalations') {
+      const body = await readBody(request).catch(() => ({}));
+      const title = typeof body?.title === 'string' ? body.title.trim().slice(0, 140) : '';
+      const summary = typeof body?.summary === 'string' ? body.summary.trim().slice(0, 1000) : '';
+      if (!title || !summary) {
+        sendJson(response, 400, { error: 'title and summary are required' });
+        return;
+      }
+      const severity = ['info', 'warning', 'critical'].includes(body?.severity) ? body.severity : 'warning';
+      const item = {
+        id: randomUUID(),
+        status: 'open',
+        createdAt: new Date().toISOString(),
+        title,
+        severity,
+        serviceId: typeof body?.serviceId === 'string' && body.serviceId.trim() ? body.serviceId.trim().slice(0, 64) : null,
+        summary,
+        recommendedAction: typeof body?.recommendedAction === 'string' ? body.recommendedAction.trim().slice(0, 400) : null,
+        createdBy: typeof body?.createdBy === 'string' ? body.createdBy.trim().slice(0, 80) : null,
+        role: typeof body?.role === 'string' ? body.role.trim().slice(0, 32) : null,
+      };
+      const items = readStateArray('agent-escalations.json');
+      items.unshift(item);
+      if (items.length > MAX_ESCALATIONS) items.length = MAX_ESCALATIONS;
+      writeStateArray('agent-escalations.json', items);
+      recordAuditEvent({ action: 'escalation_created', service: item.serviceId || undefined, actor: item.createdBy || undefined, role: item.role || undefined, detail: item.title, ok: true });
+      sendJson(response, 201, { escalation: item });
+      return;
+    }
+    if (request.method === 'PATCH' && url.pathname.startsWith('/v1/escalations/')) {
+      const id = decodeURIComponent(url.pathname.slice('/v1/escalations/'.length)).trim();
+      const body = await readBody(request).catch(() => ({}));
+      const nextStatus = ['open', 'acknowledged', 'resolved'].includes(body?.status) ? body.status : null;
+      if (!nextStatus) {
+        sendJson(response, 400, { error: 'status must be open, acknowledged, or resolved' });
+        return;
+      }
+      const items = readStateArray('agent-escalations.json');
+      const idx = items.findIndex((e) => e.id === id);
+      if (idx === -1) {
+        sendJson(response, 404, { error: 'Escalation not found' });
+        return;
+      }
+      items[idx] = { ...items[idx], status: nextStatus, updatedAt: new Date().toISOString() };
+      writeStateArray('agent-escalations.json', items);
+      sendJson(response, 200, { escalation: items[idx] });
+      return;
+    }
     if (request.method === 'GET' && url.pathname === '/v1/telemetry/blossom') {
       handleBlossomTelemetry(response);
       return;
@@ -1899,7 +2116,7 @@ const server = http.createServer(async (request, response) => {
         return;
       }
       if (request.method === 'PUT') {
-        await handleUpdateServiceConfig(request, response, serviceId);
+        await handleUpdateServiceConfig(request, response, serviceId, url);
         return;
       }
     }
