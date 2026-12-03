@@ -1,6 +1,7 @@
 {
 	admin 127.0.0.1:2019
 	auto_https disable_redirects
+	default_sni localhost
 	# Slowloris and slow-POST protection for a directly exposed node. The
 	# header timeout bounds the handshake; the body timeout bounds the whole
 	# body read; idle closes inactive keep-alive connections.
@@ -179,8 +180,25 @@
 	# locator record pinned to this cert while Caddy was actually serving
 	# WEB_CERT for that path -- a genuine pin mismatch, found live by
 	# comparing the published "k" against the TLS handshake.
-	reverse_proxy 127.0.0.1:13131 {
-		header_up X-Real-IP {remote_host}
+	#
+	# The published NCC-02 locator advertises /relay/, whereas Ditto Relay
+	# serves Nostr WebSocket and NIP-11 on /. Strip the /relay prefix so
+	# both /relay/ and / reach the backend root cleanly.
+	handle_path /relay/* {
+		reverse_proxy 127.0.0.1:13131 {
+			header_up X-Real-IP {remote_host}
+		}
+	}
+	handle /relay {
+		rewrite * /
+		reverse_proxy 127.0.0.1:13131 {
+			header_up X-Real-IP {remote_host}
+		}
+	}
+	handle {
+		reverse_proxy 127.0.0.1:13131 {
+			header_up X-Real-IP {remote_host}
+		}
 	}
 	log {
 		output stdout
