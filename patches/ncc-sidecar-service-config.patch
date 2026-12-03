@@ -1,8 +1,8 @@
-diff --git a/src/routes/panel-services.js b/src/routes/panel-services.js
-index 1111111..2222222 100644
---- a/src/routes/panel-services.js
-+++ b/src/routes/panel-services.js
-@@ -570,6 +570,96 @@ export default async function panelServiceRoutes(server) {
+diff --git i/src/routes/panel-services.js w/src/routes/panel-services.js
+index 5112d7f..26a61d2 100644
+--- i/src/routes/panel-services.js
++++ w/src/routes/panel-services.js
+@@ -1714,6 +1714,104 @@ export default async function panelServicesRoutes(server) {
      };
    });
  

@@ -1,8 +1,33 @@
-diff --git a/src/panel-auth.js b/src/panel-auth.js
-index 1111111..2222222 100644
---- a/src/panel-auth.js
-+++ b/src/panel-auth.js
-@@ -10,7 +10,12 @@
+diff --git i/src/npanel-reconcile.js w/src/npanel-reconcile.js
+index 44e27ec..6ca3522 100644
+--- i/src/npanel-reconcile.js
++++ w/src/npanel-reconcile.js
+@@ -19,7 +19,8 @@
+  * 0 disables the pass.
+  */
+ 
+-import { addLog, getAdmins } from './db.js';
++import { addLog, getAdmins, getConfig } from './db.js';
++import { isHumanAdmin } from '../agent-roles.mjs';
+ import { nodeSigningSecret, reconcileNpanelAdmins } from './npanel-admins.js';
+ 
+ const DEFAULT_MINUTES = 5;
+@@ -36,8 +37,9 @@ function wantedPubkeys(env) {
+   const pubkeys = new Set();
+ 
+   try {
++    const rolesMap = getConfig('admin_roles') || {};
+     for (const admin of getAdmins()) {
+-      if (admin?.pubkey) pubkeys.add(admin.pubkey.toLowerCase());
++      if (admin?.pubkey && isHumanAdmin(admin, rolesMap)) pubkeys.add(admin.pubkey.toLowerCase());
+     }
+   } catch (error) {
+     // The sidecar only starts this after initialization, so a read failure
+diff --git i/src/panel-auth.js w/src/panel-auth.js
+index 70c386e..cfddcd3 100644
+--- i/src/panel-auth.js
++++ w/src/panel-auth.js
+@@ -9,7 +9,12 @@
   */
  
  import { verifyNip98 } from './nip98.js';
@@ -16,7 +41,7 @@ index 1111111..2222222 100644
  
  /**
   * Resolve the calling key and require it to be an active admin.
-@@ -18,7 +23,7 @@ import { getAdmins } from './db.js';
+@@ -17,7 +22,7 @@ import { getAdmins } from './db.js';
   * Sends the error response itself and returns null when the request is not
   * authorized, so a route only has to check for a falsy return value.
   */
@@ -25,7 +50,7 @@ index 1111111..2222222 100644
    const result = verifyNip98(request);
    if (!result.ok) {
      reply.code(result.status).send({ error: result.error });
-@@ -31,5 +36,14 @@ export function authorizePanelRequest(request, reply) {
+@@ -30,5 +35,15 @@ export function authorizePanelRequest(request, reply) {
      return null;
    }
  
@@ -42,40 +67,18 @@ index 1111111..2222222 100644
 +
 +  return { ...admin, role };
  }
-diff --git a/src/npanel-sync.js b/src/npanel-sync.js
-index 1111111..2222222 100644
---- a/src/npanel-sync.js
-+++ b/src/npanel-sync.js
-@@ -17,7 +17,8 @@
-  * and reports failures without crashing the sidecar.
-  */
- 
--import { addLog, getAdmins } from './db.js';
-+import { addLog, getAdmins, getConfig } from './db.js';
-+import { isHumanAdmin } from '../agent-roles.mjs';
- import { nodeSigningSecret, reconcileNpanelAdmins } from './npanel-admins.js';
- 
- const DEFAULT_MINUTES = 5;
-@@ -34,8 +35,9 @@ function collectAllowedPubkeys() {
-   const pubkeys = new Set();
- 
-   try {
-+    const rolesMap = getConfig('admin_roles') || {};
-     for (const admin of getAdmins()) {
--      if (admin?.pubkey) pubkeys.add(admin.pubkey.toLowerCase());
-+      if (admin?.pubkey && isHumanAdmin(admin, rolesMap)) pubkeys.add(admin.pubkey.toLowerCase());
-     }
-   } catch (error) {
-     // The sidecar only starts this after initialization, so a read failure
-diff --git a/src/routes/panel-admin.js b/src/routes/panel-admin.js
-index 1111111..2222222 100644
---- a/src/routes/panel-admin.js
-+++ b/src/routes/panel-admin.js
-@@ -17,10 +17,11 @@ import {
-   addAdmin, addLog, getAdmins, getConfig, removeAdmin,
+diff --git i/src/routes/panel-admin.js w/src/routes/panel-admin.js
+index 66e1cc0..9348a3c 100644
+--- i/src/routes/panel-admin.js
++++ w/src/routes/panel-admin.js
+@@ -13,13 +13,14 @@
+ import { nip19 } from 'nostr-tools';
+ import { authorizePanelRequest } from '../panel-auth.js';
+ import {
+-  addAdmin, addLog, getAdmins, getConfig, removeAdmin,
++  addAdmin, addLog, getAdmins, getConfig, removeAdmin, setConfig,
  } from '../db.js';
  import { sendInviteDM } from '../dm.js';
-+import { setConfig } from '../db.js';
  import {
    demoteNpanelAdmin, ensureNpanelAdmin, nodeSigningSecret, readNpanelRoles,
  } from '../npanel-admins.js';
@@ -98,7 +101,7 @@ index 1111111..2222222 100644
      // Omitted when npanel could not be read, so the panel does not show
      // "no access" for every key just because npanel is down.
      ...(roles === null ? {} : { npanelRole: roles[admin.pubkey] ?? null }),
-@@ -119,20 +122,38 @@ export default async function panelAdminRoutes(server) {
+@@ -119,24 +122,45 @@ export default async function panelAdminRoutes(server) {
      }
  
      const existing = getAdmins().find((admin) => admin.pubkey === pubkey);
@@ -146,16 +149,16 @@ index 1111111..2222222 100644
      const list = await adminsWithNpanel(secretKey);
      return { added, inviteSent, npanel, admins: list.admins };
    });
-@@ -161,8 +182,19 @@ export default async function panelAdminRoutes(server) {
-     if (list.length <= 1) {
+@@ -163,7 +187,17 @@ export default async function panelAdminRoutes(server) {
        return reply.code(409).send({ error: 'The last admin key cannot be removed' });
      }
+ 
 +    const rolesMap = { ...(getConfig('admin_roles') || {}) };
 +    const humanAdmins = list.filter((admin) => isHumanAdmin(admin, rolesMap));
 +    if (isHumanAdmin({ pubkey }, rolesMap) && humanAdmins.length <= 1) {
 +      return reply.code(409).send({ error: 'The last human admin key cannot be removed' });
 +    }
- 
++
      removeAdmin(pubkey);
 +    if (Object.prototype.hasOwnProperty.call(rolesMap, pubkey)) {
 +      delete rolesMap[pubkey];
@@ -164,32 +167,11 @@ index 1111111..2222222 100644
      const secretKey = nodeSigningSecret();
      const npanel = await demoteNpanelAdmin(pubkey, { secretKey });
      addLog('info', 'Admin key removed from the NCC admin panel', {
-diff --git a/src/routes/panel-images.js b/src/routes/panel-images.js
-index 1111111..2222222 100644
---- a/src/routes/panel-images.js
-+++ b/src/routes/panel-images.js
-@@ -345,7 +345,7 @@ export default async function panelImageRoutes(server) {
-     if (!AGENT_TOKEN) {
-       return reply.code(503).send({ error: 'Host control agent is not configured' });
-     }
--    const keepPrevious = request.body?.keepPrevious !== false;
-+    const keepPrevious = caller.role !== 'admin' ? true : request.body?.keepPrevious !== false;
-     try {
-       const result = await agentRequest('/v1/images/prune', {
-         method: 'POST',
-@@ -359,7 +359,7 @@ export default async function panelImageRoutes(server) {
-         `Removed ${removed} unused bundle image tag${removed === 1 ? '' : 's'} from the NCC admin panel`
-           + (failed ? `; ${failed} failed` : ''),
- -        { changedBy: caller.pubkey, keepPrevious },
-+        { changedBy: caller.pubkey, role: caller.role, keepPrevious },
-       );
-       return result;
-     } catch (error) {
-diff --git a/src/routes/panel-services.js b/src/routes/panel-services.js
-index 1111111..2222222 100644
---- a/src/routes/panel-services.js
-+++ b/src/routes/panel-services.js
-@@ -29,12 +29,19 @@ import { normalizePublicDomain } from '../../caddy-sites.mjs';
+diff --git i/src/routes/panel-services.js w/src/routes/panel-services.js
+index 8541fb7..5112d7f 100644
+--- i/src/routes/panel-services.js
++++ w/src/routes/panel-services.js
+@@ -30,6 +30,11 @@ import { normalizePublicDomain } from '../../caddy-sites.mjs';
  import { createNsites } from '../../nsites.mjs';
  import { fromNsec as decodeOperatorNsec } from 'ncc-06-js';
  import { finalizeEvent, getPublicKey, nip19 as nsiteNip19, SimplePool, verifyEvent } from 'nostr-tools';
@@ -201,15 +183,15 @@ index 1111111..2222222 100644
  
  const AGENT_URL = (process.env.NCC_NODE_AGENT_URL || 'http://127.0.0.1:3010').replace(/\/+$/, '');
  const AGENT_TOKEN = process.env.NCC_NODE_AGENT_TOKEN || '';
- const AGENT_TIMEOUT_MS = 5000;
+@@ -40,6 +45,7 @@ const AGENT_TIMEOUT_MS = 5000;
+ const DOMAIN_AGENT_TIMEOUT_MS = 30000;
  const MAX_LOG_LINES = 500;
  const HEX_PUBKEY = /^[0-9a-f]{64}$/i;
 +const agentRestartCooldown = createRestartCooldownTracker();
-+
- 
- function parsePubkey(value) {
-   if (typeof value !== 'string') return null;
-@@ -73,7 +80,9 @@ function parseRecipientKeys(input) {
+ const PUBLIC_IPV4 = String(process.env.PUBLIC_IPV4 || '').trim();
+ const PUBLIC_DOMAINS_KEY = 'public_domains';
+ const MAX_PUBLIC_DOMAINS = 64;
+@@ -144,7 +150,9 @@ function serviceVisibility(service) {
  }
  
  function defaultRecipients(explicit, includeAdmins) {
@@ -219,7 +201,7 @@ index 1111111..2222222 100644
      .map((admin) => parsePubkey(admin.pubkey))
      .filter((value) => value !== null);
    const recipients = includeAdmins
-@@ -405,7 +414,8 @@ export default async function panelServiceRoutes(server) {
+@@ -997,7 +1005,8 @@ export default async function panelServicesRoutes(server) {
    });
  
    server.get('/ncc-api/services/:id/logs', async (request, reply) => {
@@ -229,16 +211,16 @@ index 1111111..2222222 100644
  
      const service = findService(request.params.id);
      if (!service) return reply.code(404).send({ error: 'Service not found' });
-@@ -442,7 +452,13 @@ export default async function panelServiceRoutes(server) {
-       }
+@@ -1040,7 +1049,17 @@ export default async function panelServicesRoutes(server) {
+       container.error = 'Host control agent is not configured';
      }
  
--    return { serviceId: service.id, node, container };
-+    const payload = { serviceId: service.id, node, container };
+-    return { serviceId: service.service_id, node, container };
++    const payload = { serviceId: service.service_id, node, container };
 +    if (caller.role !== 'admin') {
 +      const sanitized = sanitizeLogsPayload({ nodeLogs: node, containerLogs: container.logs });
 +      return {
-+        serviceId: service.id,
++        serviceId: service.service_id,
 +        sanitizedForAgent: true,
 +        node: sanitized.nodeLogs,
 +        container: { ...container, logs: sanitized.containerLogs },
@@ -247,8 +229,8 @@ index 1111111..2222222 100644
 +    return payload;
    });
  
-   server.post('/ncc-api/services/:id/republish', async (request, reply) => {
-@@ -495,6 +511,16 @@ export default async function panelServiceRoutes(server) {
+   server.put('/ncc-api/services/:id/visibility', async (request, reply) => {
+@@ -1287,6 +1306,15 @@ export default async function panelServicesRoutes(server) {
      if (!AGENT_TOKEN) {
        return reply.code(503).send({ error: 'Host control agent is not configured' });
      }
@@ -264,7 +246,7 @@ index 1111111..2222222 100644
  
      try {
        const payload = await agentRequest('/v1/restart', {
-@@ -505,6 +531,7 @@ export default async function panelServiceRoutes(server) {
+@@ -1297,6 +1325,7 @@ export default async function panelServicesRoutes(server) {
        addLog('info', `Restart requested for ${service.name} from the NCC admin panel`, {
          serviceId: service.id,
          containers: compose,
@@ -272,3 +254,21 @@ index 1111111..2222222 100644
          changedBy: caller.pubkey,
        });
  
+@@ -1439,7 +1468,7 @@ export default async function panelServicesRoutes(server) {
+     if (!AGENT_TOKEN) {
+       return reply.code(503).send({ error: 'Host control agent is not configured' });
+     }
+-    const keepPrevious = request.body?.keepPrevious !== false;
++    const keepPrevious = caller.role !== 'admin' ? true : request.body?.keepPrevious !== false;
+     try {
+       const result = await agentRequest('/v1/images/prune', {
+         method: 'POST',
+@@ -1452,7 +1481,7 @@ export default async function panelServicesRoutes(server) {
+         'info',
+         `Removed ${removed} unused bundle image tag${removed === 1 ? '' : 's'} from the NCC admin panel`
+           + (failed ? `; ${failed} failed` : ''),
+-        { changedBy: caller.pubkey, keepPrevious },
++        { changedBy: caller.pubkey, role: caller.role, keepPrevious },
+       );
+       return result;
+     } catch (error) {
