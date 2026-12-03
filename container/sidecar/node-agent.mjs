@@ -81,6 +81,7 @@ const CADDY_SITES_PATH = path.join(CADDY_CONFIG_DIR, CADDY_SITES_FILE);
 const CADDY_RELOAD_TIMEOUT_MS = 20_000;
 const BUNDLE_ENV_FILE = process.env.NCC_BUNDLE_ENV_FILE || '/var/lib/ncc-server/.env';
 const DITTO_ENV_FILE = process.env.NCC_DITTO_ENV_FILE || '/var/lib/ncc-server/ditto-relay.env';
+const BLOSSOM_DATA_DIR = process.env.NCC_BLOSSOM_DATA_DIR || '/var/lib/blossom';
 
 /**
  * The images this bundle ships. A caller cannot name an arbitrary image or
@@ -1576,6 +1577,55 @@ function envFileForKind(kind) {
   return kind === 'ditto' ? DITTO_ENV_FILE : BUNDLE_ENV_FILE;
 }
 
+function handleBlossomTelemetry(response) {
+  if (!fs.existsSync(BLOSSOM_DATA_DIR)) {
+    sendJson(response, 200, { available: false, reason: 'Blossom data directory is not mounted' });
+    return;
+  }
+  try {
+    const dbPath = path.join(BLOSSOM_DATA_DIR, 'sqlite.db');
+    const blobsDir = path.join(BLOSSOM_DATA_DIR, 'blobs');
+    const dbBytes = fs.existsSync(dbPath) ? fs.statSync(dbPath).size : 0;
+
+    let blobCount = 0;
+    let blobBytes = 0;
+    const walk = (dir, depth = 0) => {
+      if (depth > 4 || !fs.existsSync(dir)) return;
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) walk(full, depth + 1);
+        else if (entry.isFile()) {
+          blobCount += 1;
+          blobBytes += fs.statSync(full).size;
+        }
+      }
+    };
+    walk(blobsDir);
+
+    let fsFreeBytes = null;
+    let fsTotalBytes = null;
+    try {
+      const stats = fs.statfsSync(BLOSSOM_DATA_DIR);
+      fsFreeBytes = Number(stats.bavail) * Number(stats.bsize);
+      fsTotalBytes = Number(stats.blocks) * Number(stats.bsize);
+    } catch {
+      // statfsSync may be unsupported on some virtual filesystems
+    }
+
+    sendJson(response, 200, {
+      available: true,
+      blobCount,
+      blobBytes,
+      dbBytes,
+      totalUsedBytes: blobBytes + dbBytes,
+      fsFreeBytes,
+      fsTotalBytes,
+    });
+  } catch (error) {
+    sendJson(response, 503, { available: false, error: error instanceof Error ? error.message : String(error) });
+  }
+}
+
 async function handleGetServiceConfig(response, serviceId) {
   const fileKind = serviceId === 'relay' ? 'ditto' : 'bundle';
   const filePath = envFileForKind(fileKind);
@@ -1832,6 +1882,10 @@ const server = http.createServer(async (request, response) => {
     }
     if (request.method === 'GET' && url.pathname === '/v1/upgrade/status') {
       await handleUpgradeStatus(response);
+      return;
+    }
+    if (request.method === 'GET' && url.pathname === '/v1/telemetry/blossom') {
+      handleBlossomTelemetry(response);
       return;
     }
     if (url.pathname.startsWith('/v1/config/')) {

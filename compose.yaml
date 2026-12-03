@@ -117,6 +117,7 @@ services:
       - ./custom-services/caddy:/var/lib/ncc-server/caddy
       - ./.env:/var/lib/ncc-server/.env
       - "${DITTO_ENV_FILE}:/var/lib/ncc-server/ditto-relay.env"
+      - "${BLOSSOM_DATA_DIR:-/var/lib/blossom}:/var/lib/blossom:ro"
     restart: unless-stopped
     read_only: true
     cap_drop:
@@ -231,6 +232,13 @@ services:
       BLOSSOM_VIDEO_EXPIRATION: "${BLOSSOM_VIDEO_EXPIRATION:-1 week}"
       BLOSSOM_OTHER_EXPIRATION: "${BLOSSOM_OTHER_EXPIRATION:-1 week}"
       BLOSSOM_LANDING_TITLE: "${BLOSSOM_LANDING_TITLE:-Blossom}"
+      BLOSSOM_ALLOWED_PUBKEYS: "${BLOSSOM_ALLOWED_PUBKEYS:-}"
+      BLOSSOM_MIRROR_ENABLED: "${BLOSSOM_MIRROR_ENABLED:-true}"
+      BLOSSOM_LIST_ENABLED: "${BLOSSOM_LIST_ENABLED:-false}"
+      BLOSSOM_MEDIA_ENABLED: "${BLOSSOM_MEDIA_ENABLED:-false}"
+      BLOSSOM_LANDING_ENABLED: "${BLOSSOM_LANDING_ENABLED:-true}"
+      BLOSSOM_REPORT_ENABLED: "${BLOSSOM_REPORT_ENABLED:-true}"
+      BLOSSOM_REMOVE_WHEN_NO_OWNERS: "${BLOSSOM_REMOVE_WHEN_NO_OWNERS:-false}"
     ports:
       - "127.0.0.1:3240:3000"
     volumes:

@@ -793,6 +793,50 @@ function readServiceLogs(payload: unknown): PanelServiceLogs {
 }
 
 /** Health, probe and container state for every configured service. */
+export interface PanelServiceConfig {
+  serviceId: string;
+  settings: Record<string, string>;
+}
+
+export async function loadPanelServiceConfig(
+  base: string,
+  signer: PanelSigner,
+  serviceId: string,
+  signal?: AbortSignal,
+): Promise<PanelServiceConfig> {
+  const data = await requestJson(base, signer, 'GET', `/services/${encodeURIComponent(serviceId)}/config`, undefined, signal);
+  const record = objectValue(data);
+  const rawSettings = objectValue(record?.settings) || {};
+  const settings: Record<string, string> = {};
+  for (const [k, v] of Object.entries(rawSettings)) {
+    settings[k] = typeof v === 'string' ? v : String(v ?? '');
+  }
+  return {
+    serviceId: typeof record?.serviceId === 'string' ? record.serviceId : serviceId,
+    settings,
+  };
+}
+
+export async function savePanelServiceConfig(
+  base: string,
+  signer: PanelSigner,
+  serviceId: string,
+  settings: Record<string, string | number | boolean>,
+  signal?: AbortSignal,
+): Promise<PanelServiceConfig> {
+  const data = await requestJson(base, signer, 'PUT', `/services/${encodeURIComponent(serviceId)}/config`, settings, signal);
+  const record = objectValue(data);
+  const rawSettings = objectValue(record?.settings) || {};
+  const next: Record<string, string> = {};
+  for (const [k, v] of Object.entries(rawSettings)) {
+    next[k] = typeof v === 'string' ? v : String(v ?? '');
+  }
+  return {
+    serviceId: typeof record?.serviceId === 'string' ? record.serviceId : serviceId,
+    settings: next,
+  };
+}
+
 export async function loadPanelServices(
   base: string,
   signer: PanelSigner,

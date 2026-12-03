@@ -47,6 +47,7 @@ import {
   loadPanelMetrics,
   loadPanelPrunePlan,
   loadPanelRecords,
+  loadPanelServiceConfig,
   loadPanelServiceLogs,
   loadPanelServices,
   loadPanelSettings,
@@ -62,6 +63,7 @@ import {
   savePanelCadence,
   savePanelIdentity,
   savePanelRelays,
+  savePanelServiceConfig,
   savePanelServiceDomain,
   savePanelServiceVisibility,
   setPanelCatalogueTrust,
@@ -976,6 +978,16 @@ export default function AdminPanel() {
   const [domainDraft, setDomainDraft] = useState('');
   const [domainBusy, setDomainBusy] = useState(false);
   const [domainError, setDomainError] = useState('');
+
+  const [configEditor, setConfigEditor] = useState<{
+    id: string;
+    name: string;
+    serviceKey: string;
+  } | null>(null);
+  const [configDraft, setConfigDraft] = useState<Record<string, string>>({});
+  const [configLoading, setConfigLoading] = useState(false);
+  const [configBusy, setConfigBusy] = useState(false);
+  const [configError, setConfigError] = useState('');
   const [identityEditor, setIdentityEditor] = useState<{
     serviceId: string;
     name: string;
@@ -2375,6 +2387,47 @@ export default function AdminPanel() {
     }
   };
 
+  const openConfig = async (service: PanelService) => {
+    if (!apiBase || !user) return;
+    const serviceKey = service.id.toLowerCase();
+    setConfigEditor({ id: service.id, name: serviceMeta(service.id).label, serviceKey });
+    setConfigDraft({});
+    setConfigError('');
+    setConfigLoading(true);
+    try {
+      const loaded = await loadPanelServiceConfig(apiBase, user.signer, service.id);
+      setConfigDraft(loaded.settings);
+    } catch (error) {
+      setConfigError(error instanceof Error ? error.message : 'Could not load service configuration');
+    } finally {
+      setConfigLoading(false);
+    }
+  };
+
+  const closeConfig = () => {
+    if (configBusy) return;
+    setConfigEditor(null);
+    setConfigDraft({});
+    setConfigError('');
+  };
+
+  const saveConfig = async () => {
+    if (!apiBase || !user || !configEditor) return;
+    setConfigBusy(true);
+    setConfigError('');
+    try {
+      await savePanelServiceConfig(apiBase, user.signer, configEditor.id, configDraft);
+      notify(`Updated ${configEditor.name} configuration`);
+      setConfigEditor(null);
+      setConfigDraft({});
+      refreshHealth();
+    } catch (error) {
+      setConfigError(error instanceof Error ? error.message : 'Could not save service configuration');
+    } finally {
+      setConfigBusy(false);
+    }
+  };
+
   const openIdentity = (service: PanelService) => {
     const health = healthById.get(service.id);
     setIdentityEditor({
@@ -3692,6 +3745,15 @@ export default function AdminPanel() {
                           >
                             <Globe size={14} /> Domain
                           </button>
+                          {['blossom', 'search', 'relay'].includes(service.id.toLowerCase()) && (
+                            <button
+                              onClick={() => void openConfig(service)}
+                              disabled={!canControl || configBusy}
+                              title="Edit service configuration"
+                            >
+                              <Settings2 size={14} /> Config
+                            </button>
+                          )}
                           <button
                             onClick={() => openIdentity(service)}
                             disabled={!canRekey || newIdentityBusy}
@@ -4750,6 +4812,75 @@ export default function AdminPanel() {
                 </button>
               </div>
             </form>
+          </section>
+        </div>
+      )}
+
+      {configEditor && (
+        <div
+          className="modal-backdrop"
+          role="presentation"
+          onMouseDown={(event) => {
+            if (!configBusy && event.target === event.currentTarget) closeConfig();
+          }}
+        >
+          <section className="install-modal visibility-modal" role="dialog" aria-modal="true" aria-labelledby="service-config-title">
+            <div className="modal-top">
+              <div className="eyebrow">SERVICE CONFIG <span>·</span> {configEditor.name}</div>
+              <button className="icon-quiet" onClick={closeConfig} aria-label="Close service config" disabled={configBusy}><X size={19} /></button>
+            </div>
+            <h2 id="service-config-title">{configEditor.name} settings</h2>
+            <p className="modal-intro">
+              Saving updates the node configuration and recreates the affected container(s).
+            </p>
+
+            {configLoading ? (
+              <p className="modal-intro">Loading configuration…</p>
+            ) : (
+              <form onSubmit={(event) => { event.preventDefault(); void saveConfig(); }}>
+                {Object.entries(configDraft).map(([key, value]) => {
+                  const isBool = value === 'true' || value === 'false';
+                  return (
+                    <div key={key} style={{ marginBottom: '0.75rem' }}>
+                      <label htmlFor={`svc-cfg-${key}`}>{key}</label>
+                      {isBool ? (
+                        <select
+                          id={`svc-cfg-${key}`}
+                          value={value}
+                          disabled={configBusy}
+                          onChange={(e) => setConfigDraft({ ...configDraft, [key]: e.target.value })}
+                        >
+                          <option value="true">true</option>
+                          <option value="false">false</option>
+                        </select>
+                      ) : (
+                        <input
+                          id={`svc-cfg-${key}`}
+                          className="visibility-recipients"
+                          value={value}
+                          disabled={configBusy}
+                          autoComplete="off"
+                          spellCheck={false}
+                          onChange={(e) => setConfigDraft({ ...configDraft, [key]: e.target.value })}
+                        />
+                      )}
+                    </div>
+                  );
+                })}
+
+                {configError && (
+                  <p className="invite-error" role="alert"><CircleAlert size={12} /> {configError}</p>
+                )}
+
+                <div className="modal-buttons">
+                  <button className="button-secondary" type="button" onClick={closeConfig} disabled={configBusy}>Cancel</button>
+                  <button className="button-primary" type="submit" disabled={configBusy || Object.keys(configDraft).length === 0}>
+                    {configBusy ? <span className="button-spinner" /> : <Check size={15} />}
+                    {configBusy ? 'Applying…' : 'Save & recreate'}
+                  </button>
+                </div>
+              </form>
+            )}
           </section>
         </div>
       )}

@@ -45,6 +45,13 @@ index 1111111..2222222 100644
 +    } else if (key === 'blossom') {
 +      const res = await fetchJsonOrStatus('http://127.0.0.1:3240/');
 +      telemetry.probe = { ok: res.status !== null && res.status < 500, status: res.status, error: res.error || null };
++      if (AGENT_TOKEN) {
++        try {
++          telemetry.storage = await agentRequest('/v1/telemetry/blossom');
++        } catch (err) {
++          telemetry.storage = { available: false, error: err instanceof Error ? err.message : String(err) };
++        }
++      }
 +    } else if (key === 'ditto' || key === 'ditto-web') {
 +      const res = await fetchJsonOrStatus('http://127.0.0.1:3210/');
 +      telemetry.probe = { ok: res.status !== null && res.status < 500, status: res.status, error: res.error || null };

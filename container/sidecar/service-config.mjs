@@ -7,6 +7,7 @@
  */
 
 const SAFE_TEXT_RE = /^[A-Za-z0-9._ -]{1,64}$/;
+const HEX_64_RE = /^[0-9a-f]{64}$/i;
 const RELAY_LIST_RE = /^wss?:\/\/[^\s,]+(\s*,\s*wss?:\/\/[^\s,]+)*$/i;
 const ORIGIN_RE = /^(\*|https?:\/\/[A-Za-z0-9._:-]+)$/;
 
@@ -45,6 +46,20 @@ function validateRelayList(value, field) {
     throw new Error(`${field} must contain only valid ws:// or wss:// relay URLs`);
   }
   return joined;
+}
+
+function validateHexPubkeyList(value, field) {
+  const raw = Array.isArray(value) ? value : String(value ?? '').split(',');
+  const list = raw.map((v) => String(v).trim().toLowerCase()).filter(Boolean);
+  if (list.length > 100) {
+    throw new Error(`${field} may contain at most 100 pubkeys`);
+  }
+  for (const pk of list) {
+    if (!HEX_64_RE.test(pk)) {
+      throw new Error(`${field} entries must be 64-character hex pubkeys (got '${pk}')`);
+    }
+  }
+  return [...new Set(list)].join(',');
 }
 
 function formatCaddyMaxSize(bytesStr) {
@@ -92,6 +107,41 @@ export const SERVICE_CONFIG_SCHEMAS = Object.freeze({
         envKey: 'BLOSSOM_LANDING_TITLE',
         defaultValue: 'Blossom',
         validate: (v) => validateSafeText(v, 'landingTitle'),
+      },
+      allowedPubkeys: {
+        envKey: 'BLOSSOM_ALLOWED_PUBKEYS',
+        defaultValue: '',
+        validate: (v) => validateHexPubkeyList(v, 'allowedPubkeys'),
+      },
+      mirrorEnabled: {
+        envKey: 'BLOSSOM_MIRROR_ENABLED',
+        defaultValue: 'true',
+        validate: (v) => validateBoolString(v, 'mirrorEnabled'),
+      },
+      listEnabled: {
+        envKey: 'BLOSSOM_LIST_ENABLED',
+        defaultValue: 'false',
+        validate: (v) => validateBoolString(v, 'listEnabled'),
+      },
+      mediaEnabled: {
+        envKey: 'BLOSSOM_MEDIA_ENABLED',
+        defaultValue: 'false',
+        validate: (v) => validateBoolString(v, 'mediaEnabled'),
+      },
+      landingEnabled: {
+        envKey: 'BLOSSOM_LANDING_ENABLED',
+        defaultValue: 'true',
+        validate: (v) => validateBoolString(v, 'landingEnabled'),
+      },
+      reportEnabled: {
+        envKey: 'BLOSSOM_REPORT_ENABLED',
+        defaultValue: 'true',
+        validate: (v) => validateBoolString(v, 'reportEnabled'),
+      },
+      removeWhenNoOwners: {
+        envKey: 'BLOSSOM_REMOVE_WHEN_NO_OWNERS',
+        defaultValue: 'false',
+        validate: (v) => validateBoolString(v, 'removeWhenNoOwners'),
       },
     },
   },

@@ -49,5 +49,15 @@ test('planServiceConfigUpdate syncs Blossom upload cap with Caddy and rejects un
   assert.throws(() => planServiceConfigUpdate('blossom', { NOSTR_SECRET_KEY: 'abc' }), /not editable/);
   assert.throws(() => planServiceConfigUpdate('blossom', { maxUploadBytes: -5 }), /integer/);
   assert.throws(() => planServiceConfigUpdate('blossom', { imageExpiration: '1 week; rm -rf /' }), /only contain/);
+  assert.throws(() => planServiceConfigUpdate('blossom', { allowedPubkeys: 'npub1nothex' }), /64-character hex/);
   assert.throws(() => planServiceConfigUpdate('search', { relays: 'http://not-ws.example' }), /ws:\/\/ or wss:\/\//);
+
+  const allowPlan = planServiceConfigUpdate('blossom', {
+    allowedPubkeys: `${'A'.repeat(64)}, ${'b'.repeat(64)}`,
+    mirrorEnabled: false,
+    removeWhenNoOwners: true,
+  });
+  assert.equal(allowPlan.envUpdates.BLOSSOM_ALLOWED_PUBKEYS, `${'a'.repeat(64)},${'b'.repeat(64)}`);
+  assert.equal(allowPlan.envUpdates.BLOSSOM_MIRROR_ENABLED, 'false');
+  assert.equal(allowPlan.envUpdates.BLOSSOM_REMOVE_WHEN_NO_OWNERS, 'true');
 });
