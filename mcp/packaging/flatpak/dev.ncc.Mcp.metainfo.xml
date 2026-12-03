@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="console-application">
+  <id>dev.ncc.Mcp</id>
+  <name>NCC MCP Bridge</name>
+  <summary>NIP-98 &amp; ncc:// MCP bridge for AI agents on ncc-server</summary>
+  <metadata_license>MIT</metadata_license>
+  <project_license>MIT</project_license>
+  <description>
+    <p>
+      Connects AI agents (Claude Code, Codex, Hermes, Antigravity) to an ncc-server
+      node using NIP-98 authentication and ncc:// service discovery with role-scoped
+      diagnostics and bounded remediation.
+    </p>
+  </description>
+  <url type="homepage">https://github.com/imattau/ncc-server</url>
+  <icon type="stock">dev.ncc.Mcp</icon>
+  <provides>
+    <binary>ncc-mcp</binary>
+  </provides>
+</component>

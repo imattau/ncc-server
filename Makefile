@@ -1,6 +1,6 @@
 SHELL := /bin/bash
 
-.PHONY: install install-compose-host first-run-identity bundle-provision-services bundle-enable-tor bundle-reconcile-public-ip bundle-add-admin bundle-upgrade bundle-upgrade-dry-run uninstall status logs verify check-nat smoke build-test-app deploy-test-app bundle-deploy-test-app init-test-identity publish-test-locator enable-tls disable-tls enable-tor enable-relay-proxy disable-relay-proxy provision-ditto-relay install-ditto-relay test-ditto-wss stage-npanel bundle-config bundle-build bundle-pull bundle-up bundle-down bundle-logs bundle-health bundle-configure-npanel bundle-configure-ditto-web service-new service-check service-build service-add service-install service-upgrade service-rollback service-remove service-package service-list service-private service-public service-rekey test-services test-node-agent
+.PHONY: install install-compose-host first-run-identity bundle-provision-services bundle-enable-tor bundle-reconcile-public-ip bundle-add-admin bundle-add-agent bundle-upgrade bundle-upgrade-dry-run uninstall status logs verify check-nat smoke build-test-app deploy-test-app bundle-deploy-test-app init-test-identity publish-test-locator enable-tls disable-tls enable-tor enable-relay-proxy disable-relay-proxy provision-ditto-relay install-ditto-relay test-ditto-wss stage-npanel bundle-config bundle-build bundle-pull bundle-up bundle-down bundle-logs bundle-health bundle-configure-npanel bundle-configure-ditto-web service-new service-check service-build service-add service-install service-upgrade service-rollback service-remove service-package service-list service-private service-public service-rekey test-services test-node-agent mcp-npack mcp-npack-stage
 
 install:
 	sudo ./scripts/install.sh
@@ -23,6 +23,10 @@ bundle-reconcile-public-ip:
 bundle-add-admin:
 	@test -n "$(NPUB)" || (echo 'Usage: make bundle-add-admin NPUB=npub1...' >&2; exit 2)
 	sudo python3 ./scripts/add-compose-admin.py "$(NPUB)"
+
+bundle-add-agent:
+	@test -n "$(NPUB)" || (echo 'Usage: make bundle-add-agent NPUB=npub1... [ROLE=agent:diagnose|agent:remediate]' >&2; exit 2)
+	sudo python3 ./scripts/add-compose-agent.py "$(NPUB)" "$(or $(ROLE),agent:diagnose)"
 
 # Run the same full upgrade the admin panel's Server Upgrade button runs.
 # REF is a release tag, for example v0.2.13. This is also the one-time path
@@ -204,4 +208,10 @@ test-services:
 
 test-node-agent:
 	node --test container/sidecar/test/*.test.mjs
+
+mcp-npack-stage:
+	node mcp/packaging/npack/build-npack.mjs
+
+mcp-npack:
+	node mcp/packaging/npack/build-npack.mjs --pack
 

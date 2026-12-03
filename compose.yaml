@@ -108,11 +108,15 @@ services:
       # Optional public HTTPS domains from the admin panel. The agent renders
       # one generated Caddyfile fragment here and reloads Caddy after changes.
       NCC_CADDY_CONFIG_DIR: /var/lib/ncc-server/caddy
+      NCC_BUNDLE_ENV_FILE: /var/lib/ncc-server/.env
+      NCC_DITTO_ENV_FILE: /var/lib/ncc-server/ditto-relay.env
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - "${NCC_UPGRADE_STATE_DIR:-/var/lib/ncc-server-upgrade}:/var/lib/ncc-server-upgrade"
       - "${NCC_RELEASE_DIR:-/var/lib/ncc-server-release}:/var/lib/ncc-server-release:ro"
       - ./custom-services/caddy:/var/lib/ncc-server/caddy
+      - ./.env:/var/lib/ncc-server/.env
+      - "${DITTO_ENV_FILE}:/var/lib/ncc-server/ditto-relay.env"
     restart: unless-stopped
     read_only: true
     cap_drop:

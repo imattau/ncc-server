@@ -1,0 +1,28 @@
+{
+  "name": "ncc-mcp",
+  "version": "0.1.0",
+  "publisher": "",
+  "os": "linux",
+  "arch": "any",
+  "format": "npk",
+  "dependencies": [],
+  "conflicts": [],
+  "runtime_requires": [],
+  "provides": [
+    "ncc-mcp"
+  ],
+  "post_install": [],
+  "app": {
+    "display_name": "NCC MCP Bridge",
+    "summary": "NIP-98 & ncc:// MCP bridge for AI agents on ncc-server",
+    "description": "Connects Claude Code, Codex, Hermes, and Antigravity to ncc-server over NIP-98 and ncc:// with role-scoped diagnostics and bounded remediation.",
+    "license": "MIT",
+    "homepage": "https://github.com/imattau/ncc-server",
+    "icon": "share/icons/hicolor/scalable/apps/ncc-mcp.svg",
+    "categories": [
+      "Network",
+      "System",
+      "Utility"
+    ]
+  }
+}

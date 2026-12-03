@@ -1,0 +1,33 @@
+app-id: dev.ncc.Mcp
+runtime: org.freedesktop.Platform
+runtime-version: '24.08'
+sdk: org.freedesktop.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.node22
+command: ncc-mcp
+finish-args:
+  - --share=network
+
+modules:
+  - name: nodejs
+    buildsystem: simple
+    build-commands:
+      - /usr/lib/sdk/node22/install.sh
+
+  - name: ncc-mcp
+    buildsystem: simple
+    build-commands:
+      - install -d /app/share/ncc-mcp /app/bin /app/share/icons/hicolor/scalable/apps /app/share/applications /app/share/metainfo
+      - cp -r mcp/ncc-mcp-bridge.mjs mcp/ncc-resolver.mjs mcp/nip98-client.mjs mcp/package.json mcp/node_modules /app/share/ncc-mcp/
+      - |
+        cat <<'EOF' > /app/bin/ncc-mcp
+        #!/usr/bin/env sh
+        exec /app/bin/node /app/share/ncc-mcp/ncc-mcp-bridge.mjs "$@"
+        EOF
+      - chmod 0755 /app/bin/ncc-mcp
+      - install -Dm644 mcp/ncc-mcp.svg /app/share/icons/hicolor/scalable/apps/dev.ncc.Mcp.svg
+      - install -Dm644 mcp/packaging/flatpak/dev.ncc.Mcp.desktop /app/share/applications/dev.ncc.Mcp.desktop
+      - install -Dm644 mcp/packaging/flatpak/dev.ncc.Mcp.metainfo.xml /app/share/metainfo/dev.ncc.Mcp.metainfo.xml
+    sources:
+      - type: dir
+        path: ../../..

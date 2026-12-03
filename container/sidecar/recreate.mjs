@@ -117,7 +117,21 @@ function parseImageRef(ref) {
   return { name: ref, tag: 'latest' };
 }
 
-function createConfig(inspect) {
+function mergeEnv(existingEnv, overrides) {
+  if (!overrides || typeof overrides !== 'object') return existingEnv;
+  const map = new Map();
+  for (const entry of Array.isArray(existingEnv) ? existingEnv : []) {
+    const str = String(entry);
+    const eq = str.indexOf('=');
+    if (eq > 0) map.set(str.slice(0, eq), str.slice(eq + 1));
+  }
+  for (const [k, v] of Object.entries(overrides)) {
+    map.set(k, String(v));
+  }
+  return Array.from(map.entries(), ([k, v]) => `${k}=${v}`);
+}
+
+function createConfig(inspect, envOverrides = null) {
   const source = inspect?.Config;
   if (!source || typeof source.Image !== 'string' || !source.Image) {
     throw new Error('Docker inspect did not return an image reference');
@@ -134,6 +148,9 @@ function createConfig(inspect) {
     delete config.Hostname;
   }
 
+  if (envOverrides && typeof envOverrides === 'object') {
+    config.Env = mergeEnv(config.Env, envOverrides);
+  }
   const response = { ...config, HostConfig: inspect.HostConfig || {} };
 
   // `network_mode: host`, `none` and `container:…` have no endpoint config;
@@ -159,7 +176,7 @@ async function recreate(entry) {
   const name = typeof inspect?.Name === 'string' ? inspect.Name.replace(/^\//, '') : '';
   if (!name) throw new Error('Docker inspect did not return a container name');
 
-  const config = createConfig(inspect);
+  const config = createConfig(inspect, entry.envOverrides || null);
   const backupName = `${name}-ncc-old-${Date.now().toString(36)}`;
 
   await post(`/containers/${encodeURIComponent(entry.id)}/rename?name=${encodeURIComponent(backupName)}`);

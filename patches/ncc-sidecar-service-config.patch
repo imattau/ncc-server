@@ -1,0 +1,102 @@
+diff --git a/src/routes/panel-services.js b/src/routes/panel-services.js
+index 1111111..2222222 100644
+--- a/src/routes/panel-services.js
++++ b/src/routes/panel-services.js
+@@ -570,6 +570,96 @@ export default async function panelServiceRoutes(server) {
+     };
+   });
+ 
++  server.get('/ncc-api/services/:id/telemetry', async (request, reply) => {
++    if (!authorizePanelRequest(request, reply)) return;
++
++    const service = findService(request.params.id);
++    if (!service) return reply.code(404).send({ error: 'Service not found' });
++
++    const key = String(service.service_id || service.type || '').toLowerCase();
++    const telemetry = {
++      serviceId: service.id,
++      serviceKey: key,
++      checkedAt: new Date().toISOString(),
++      probe: null,
++    };
++
++    const fetchJsonOrStatus = async (url, headers = {}) => {
++      const controller = new AbortController();
++      const timer = setTimeout(() => controller.abort(), PROBE_TIMEOUT_MS);
++      try {
++        const res = await fetch(url, { headers, signal: controller.signal });
++        const text = await res.text();
++        let json = null;
++        try { json = text ? JSON.parse(text) : null; } catch { json = null; }
++        return { ok: res.ok, status: res.status, data: json };
++      } catch (err) {
++        return { ok: false, status: null, error: err instanceof Error ? err.message : String(err) };
++      } finally {
++        clearTimeout(timer);
++      }
++    };
++
++    if (key === 'relay') {
++      telemetry.probe = await fetchJsonOrStatus('http://127.0.0.1:13131/', {
++        Accept: 'application/nostr+json',
++      });
++    } else if (key === 'search') {
++      telemetry.probe = await fetchJsonOrStatus('http://127.0.0.1:3230/status');
++    } else if (key === 'blossom') {
++      const res = await fetchJsonOrStatus('http://127.0.0.1:3240/');
++      telemetry.probe = { ok: res.status !== null && res.status < 500, status: res.status, error: res.error || null };
++    } else if (key === 'ditto' || key === 'ditto-web') {
++      const res = await fetchJsonOrStatus('http://127.0.0.1:3210/');
++      telemetry.probe = { ok: res.status !== null && res.status < 500, status: res.status, error: res.error || null };
++    }
++
++    return telemetry;
++  });
++
++  server.get('/ncc-api/services/:id/config', async (request, reply) => {
++    if (!authorizePanelRequest(request, reply)) return;
++
++    const service = findService(request.params.id);
++    if (!service) return reply.code(404).send({ error: 'Service not found' });
++    if (!AGENT_TOKEN) return reply.code(503).send({ error: 'Host control agent is not configured' });
++
++    const key = String(service.service_id || service.type || '').toLowerCase();
++    try {
++      return await agentRequest(`/v1/config/${encodeURIComponent(key)}`);
++    } catch (error) {
++      const status = error?.status || 503;
++      return reply.code(status).send({ error: error instanceof Error ? error.message : 'Service config unavailable' });
++    }
++  });
++
++  server.put('/ncc-api/services/:id/config', async (request, reply) => {
++    const caller = authorizePanelRequest(request, reply);
++    if (!caller) return;
++
++    const service = findService(request.params.id);
++    if (!service) return reply.code(404).send({ error: 'Service not found' });
++    if (!AGENT_TOKEN) return reply.code(503).send({ error: 'Host control agent is not configured' });
++
++    const key = String(service.service_id || service.type || '').toLowerCase();
++    try {
++      const result = await agentRequest(`/v1/config/${encodeURIComponent(key)}`, {
++        method: 'PUT',
++        body: request.body || {},
++        timeoutMs: 120_000,
++      });
++      addLog('info', `Configuration updated for ${service.name}`, {
++        serviceId: service.id,
++        changedFields: result?.changedFields || [],
++        role: caller.role,
++        changedBy: caller.pubkey,
++      });
++      return result;
++    } catch (error) {
++      const status = error?.status || 503;
++      return reply.code(status).send({ error: error instanceof Error ? error.message : 'Could not update service config' });
++    }
++  });
++
+   // Best effort: the file survives normal restarts, but a restore or a deleted
+   // generated file should not leave the panel and Caddy disagreeing.
+   if (AGENT_TOKEN) {

@@ -35,6 +35,7 @@ import {
 import { nccServiceAddress } from '@/lib/nccAddress';
 import {
   PanelApiError,
+  type PanelAdminRole,
   addPanelAdmin,
   cadenceProblem,
   listPanelAdmins,
@@ -924,6 +925,7 @@ export default function AdminPanel() {
   const [adminsToken, setAdminsToken] = useState(0);
   const [adminBusy, setAdminBusy] = useState(false);
   const [inviteNpub, setInviteNpub] = useState('');
+  const [inviteRole, setInviteRole] = useState<PanelAdminRole>('admin');
   const [inviteError, setInviteError] = useState('');
   const [inviteDone, setInviteDone] = useState('');
   const [inviteWarning, setInviteWarning] = useState('');
@@ -1703,16 +1705,17 @@ export default function AdminPanel() {
 
     setAdminBusy(true);
     try {
-      const result = await addPanelAdmin(apiBase, user.signer, value);
+      const result = await addPanelAdmin(apiBase, user.signer, value, inviteRole);
       setAdmins(result.admins);
       setNpanelStatus(result.npanel ?? null);
       setAdminsState('ready');
       setInviteNpub('');
       setConfirmRemove(null);
 
+      const roleText = inviteRole === 'admin' ? 'Admin' : `Agent (${inviteRole.replace('agent:', '')})`;
       const added = result.added
-        ? `Key added${result.inviteSent ? ' and the sidecar sent an invite' : ''}.`
-        : 'That key is already an admin.';
+        ? `${roleText} key added${result.inviteSent ? ' and the sidecar sent an invite' : ''}.`
+        : `${roleText} key updated.`;
       const npanel = result.npanel;
       if (npanel?.configured && npanel.synced === false) {
         setInviteDone(added);
@@ -3798,9 +3801,19 @@ export default function AdminPanel() {
                     const owner = Boolean(operatorPubkey && admin.pubkey === operatorPubkey);
                     const removable = Boolean(!owner && admins && apiAvailable);
                     const confirm = confirmRemove === admin.pubkey;
+                    const role = admin.role ?? 'admin';
+                    const isAgent = role !== 'admin';
+                    const roleLabel = role === 'agent:diagnose'
+                      ? 'Agent · Diagnose'
+                      : role === 'agent:remediate'
+                        ? 'Agent · Remediate'
+                        : role === 'agent:configure'
+                          ? 'Agent · Configure'
+                          : 'Admin';
                     const npanelRole = admin.npanelRole;
                     const canGrant = Boolean(
-                      npanelRole !== undefined
+                      !isAgent
+                      && npanelRole !== undefined
                       && npanelRole !== 'admin'
                       && !owner
                       && canManageAdmins,
@@ -3811,12 +3824,12 @@ export default function AdminPanel() {
                         <div className="admin-person">
                           <span className={`admin-avatar ${owner ? 'lime' : 'blue'}`}>{initials(admin.npub)}</span>
                           <span>
-                            <strong>{owner ? 'Node operator' : 'Admin'}</strong>
+                            <strong>{owner ? 'Node operator' : roleLabel}</strong>
                             <small>
                               {shortNpub(admin.npub)}
                               <button
-                                aria-label={`Copy ${owner ? 'operator' : 'admin'} npub`}
-                                onClick={() => copy(admin.npub, owner ? 'Operator npub' : 'Admin npub')}
+                                aria-label={`Copy ${owner ? 'operator' : roleLabel.toLowerCase()} npub`}
+                                onClick={() => copy(admin.npub, owner ? 'Operator npub' : `${roleLabel} npub`)}
                               >
                                 <Copy size={12} />
                               </button>
@@ -3825,9 +3838,9 @@ export default function AdminPanel() {
                         </div>
                         <span className="admin-access">
                           <span className={`admin-state ${admin.status === 'pending' ? 'pending' : ''}`}>
-                            <i />{owner ? 'Owner · verified' : admin.status === 'pending' ? 'Invited' : 'Admin'}
+                            <i />{owner ? 'Owner · verified' : admin.status === 'pending' ? 'Invited' : roleLabel}
                           </span>
-                          {npanelRole !== undefined && (
+                          {!isAgent && npanelRole !== undefined && (
                             <span
                               className={`npanel-state ${npanelRole ?? 'none'}`}
                               title={owner && npanelRole !== 'admin'
@@ -3933,7 +3946,7 @@ export default function AdminPanel() {
                   {settingsUnavailable && <span className="inactive-badge">INACTIVE</span>}
                 </div>
                 <form onSubmit={handleInvite}>
-                  <label htmlFor="admin-npub">OPERATOR PUBLIC KEY</label>
+                  <label htmlFor="admin-npub">PUBLIC KEY &amp; ROLE</label>
                   <div className="invite-input-row">
                     <input
                       id="admin-npub"
@@ -3949,13 +3962,24 @@ export default function AdminPanel() {
                       spellCheck={false}
                       disabled={!canManageAdmins || adminBusy}
                     />
+                    <select
+                      aria-label="Key role"
+                      value={inviteRole}
+                      onChange={(event) => setInviteRole(event.target.value as PanelAdminRole)}
+                      disabled={!canManageAdmins || adminBusy}
+                    >
+                      <option value="admin">Admin (full)</option>
+                      <option value="agent:diagnose">Agent (diagnose)</option>
+                      <option value="agent:remediate">Agent (remediate)</option>
+                      <option value="agent:configure">Agent (configure)</option>
+                    </select>
                     <button
                       className="button-primary"
                       type="submit"
                       disabled={!canManageAdmins || adminBusy || inviteNpub.trim().length === 0}
                     >
                       {adminBusy ? <span className="button-spinner" /> : <Plus size={15} />}
-                      {adminBusy ? 'Adding…' : 'Add admin'}
+                      {adminBusy ? 'Adding…' : inviteRole === 'admin' ? 'Add admin' : 'Add agent'}
                     </button>
                   </div>
                   {inviteError && (

@@ -24,6 +24,7 @@ import {
 import type { NostrEvent } from 'nostr-tools';
 
 export type PanelNpanelRole = 'admin' | 'staff';
+export type PanelAdminRole = 'admin' | 'agent:diagnose' | 'agent:remediate' | 'agent:configure';
 
 /**
  * The node's admin list is separate from npanel's own users table. The
@@ -43,6 +44,7 @@ export interface PanelAdmin {
   npub: string;
   status: string;
   createdAt: string | null;
+  role?: PanelAdminRole;
   /** Omitted when npanel could not be read, so "no access" is never guessed. */
   npanelRole?: PanelNpanelRole | null;
 }
@@ -238,11 +240,19 @@ function readAdmin(value: unknown): PanelAdmin | null {
     ? record.npanelRole
     : record.npanelRole === null ? null : undefined;
 
+  const role: PanelAdminRole | undefined = record.role === 'admin'
+    || record.role === 'agent:diagnose'
+    || record.role === 'agent:remediate'
+    || record.role === 'agent:configure'
+    ? record.role
+    : undefined;
+
   return {
     pubkey: record.pubkey.toLowerCase(),
     npub: record.npub,
     status: typeof record.status === 'string' ? record.status : 'active',
     createdAt: typeof record.createdAt === 'string' ? record.createdAt : null,
+    ...(role === undefined ? {} : { role }),
     ...(npanelRole === undefined ? {} : { npanelRole }),
   };
 }
@@ -443,9 +453,10 @@ export async function addPanelAdmin(
   base: string,
   signer: PanelSigner,
   npub: string,
+  role: PanelAdminRole = 'admin',
   signal?: AbortSignal,
 ): Promise<PanelAdminResult> {
-  return readResult(await requestJson(base, signer, 'POST', '/admins', { npub }, signal));
+  return readResult(await requestJson(base, signer, 'POST', '/admins', { npub, role }, signal));
 }
 
 export async function removePanelAdmin(

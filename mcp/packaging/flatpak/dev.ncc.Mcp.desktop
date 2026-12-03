@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=NCC MCP Bridge
+Comment=NIP-98 & ncc:// MCP bridge for AI agents on ncc-server
+Exec=ncc-mcp
+Icon=dev.ncc.Mcp
+Terminal=true
+Type=Application
+Categories=Network;System;Utility;
+NoDisplay=true

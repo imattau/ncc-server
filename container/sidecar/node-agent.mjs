@@ -37,6 +37,12 @@ import {
 } from './upgrade-state.mjs';
 import { parseKeepPrevious, planImagePrune, prunePreview } from './prune-state.mjs';
 import { CADDY_SITES_FILE, renderCaddySites } from './caddy-sites.mjs';
+import {
+  parseEnvText,
+  planServiceConfigUpdate,
+  readAllowedServiceConfig,
+  updateEnvText,
+} from './service-config.mjs';
 
 const DOCKER_SOCKET = process.env.NCC_DOCKER_SOCKET || '/var/run/docker.sock';
 // Path of the same socket on the host, used as the bind source when the
@@ -73,6 +79,8 @@ const UPGRADE_STATUS_MAX_BYTES = 128 * 1024;
 const CADDY_CONFIG_DIR = process.env.NCC_CADDY_CONFIG_DIR || '/var/lib/ncc-server/caddy';
 const CADDY_SITES_PATH = path.join(CADDY_CONFIG_DIR, CADDY_SITES_FILE);
 const CADDY_RELOAD_TIMEOUT_MS = 20_000;
+const BUNDLE_ENV_FILE = process.env.NCC_BUNDLE_ENV_FILE || '/var/lib/ncc-server/.env';
+const DITTO_ENV_FILE = process.env.NCC_DITTO_ENV_FILE || '/var/lib/ncc-server/ditto-relay.env';
 
 /**
  * The images this bundle ships. A caller cannot name an arbitrary image or
@@ -1564,6 +1572,103 @@ async function handleUpgradeStatus(response) {
   sendJson(response, 200, { project: PROJECT, helper, job });
 }
 
+function envFileForKind(kind) {
+  return kind === 'ditto' ? DITTO_ENV_FILE : BUNDLE_ENV_FILE;
+}
+
+async function handleGetServiceConfig(response, serviceId) {
+  const fileKind = serviceId === 'relay' ? 'ditto' : 'bundle';
+  const filePath = envFileForKind(fileKind);
+  let envMap = {};
+  try {
+    if (fs.existsSync(filePath)) {
+      envMap = parseEnvText(fs.readFileSync(filePath, 'utf8'));
+    }
+  } catch (error) {
+    sendJson(response, 503, { error: `Could not read config file: ${error.message}` });
+    return;
+  }
+
+  const config = readAllowedServiceConfig(serviceId, envMap);
+  if (!config) {
+    sendJson(response, 404, { error: `Configuration view is not supported for '${serviceId}'` });
+    return;
+  }
+  sendJson(response, 200, config);
+}
+
+async function handleUpdateServiceConfig(request, response, serviceId) {
+  let body;
+  try {
+    body = await readBody(request);
+  } catch (error) {
+    sendJson(response, 400, { error: error instanceof Error ? error.message : 'Invalid JSON body' });
+    return;
+  }
+
+  let plan;
+  try {
+    plan = planServiceConfigUpdate(serviceId, body);
+  } catch (error) {
+    sendJson(response, 400, { error: error instanceof Error ? error.message : 'Invalid configuration update' });
+    return;
+  }
+
+  const filePath = envFileForKind(plan.file);
+  if (!fs.existsSync(filePath)) {
+    sendJson(response, 503, { error: `Configuration file ${filePath} is not mounted` });
+    return;
+  }
+
+  try {
+    const current = fs.readFileSync(filePath, 'utf8');
+    const nextText = updateEnvText(current, plan.envUpdates);
+    // Single-file bind mounts cannot be replaced via rename() (EBUSY); write in-place.
+    fs.writeFileSync(filePath, nextText, 'utf8');
+  } catch (error) {
+    sendJson(response, 503, { error: `Could not update config file: ${error.message}` });
+    return;
+  }
+
+  const containers = await listContainers();
+  const helperImage = containers.find((c) => c.service === 'node-agent')?.imageId
+    || containers.find((c) => c.service === 'sidecar')?.imageId
+    || null;
+
+  const recreatePlans = [];
+  for (const svc of plan.recreateServices) {
+    const target = containers.find((c) => c.service === svc);
+    if (target?.id) {
+      recreatePlans.push({
+        service: svc,
+        id: target.id,
+        envOverrides: plan.containerEnvByService[svc] || {},
+      });
+    }
+  }
+
+  let recreated = [];
+  if (recreatePlans.length && helperImage) {
+    const { code, logs } = await runRecreateHelper(recreatePlans, helperImage);
+    recreated = recreateResults(logs);
+    if (code !== 0) {
+      sendJson(response, 500, {
+        error: 'Configuration saved, but container recreate reported an error',
+        changedFields: plan.changedFields,
+        recreated,
+      });
+      return;
+    }
+  }
+
+  const updatedView = readAllowedServiceConfig(serviceId, parseEnvText(fs.readFileSync(filePath, 'utf8')));
+  sendJson(response, 200, {
+    ...updatedView,
+    changedFields: plan.changedFields,
+    recreated,
+  });
+}
+
 let caddySitesInFlight = false;
 
 async function reloadCaddy() {
@@ -1728,6 +1833,21 @@ const server = http.createServer(async (request, response) => {
     if (request.method === 'GET' && url.pathname === '/v1/upgrade/status') {
       await handleUpgradeStatus(response);
       return;
+    }
+    if (url.pathname.startsWith('/v1/config/')) {
+      const serviceId = decodeURIComponent(url.pathname.slice('/v1/config/'.length)).trim();
+      if (!SERVICE_PATTERN.test(serviceId)) {
+        sendJson(response, 400, { error: 'Invalid service name' });
+        return;
+      }
+      if (request.method === 'GET') {
+        await handleGetServiceConfig(response, serviceId);
+        return;
+      }
+      if (request.method === 'PUT') {
+        await handleUpdateServiceConfig(request, response, serviceId);
+        return;
+      }
     }
     sendJson(response, 404, { error: 'Not found' });
   } catch (error) {

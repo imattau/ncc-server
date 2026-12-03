@@ -23,6 +23,8 @@ COPY patches/ncc-sidecar-panel-upgrade.patch /tmp/ncc-sidecar-panel-upgrade.patc
 COPY patches/ncc-sidecar-public-visibility.patch /tmp/ncc-sidecar-public-visibility.patch
 COPY patches/ncc-sidecar-panel-domains.patch /tmp/ncc-sidecar-panel-domains.patch
 COPY patches/ncc-sidecar-profile-publish.patch /tmp/ncc-sidecar-profile-publish.patch
+COPY patches/ncc-sidecar-agent-roles.patch /tmp/ncc-sidecar-agent-roles.patch
+COPY patches/ncc-sidecar-service-config.patch /tmp/ncc-sidecar-service-config.patch
 WORKDIR /src/ncc-06/ncc-sidecar
 RUN patch --dry-run -p1 < /tmp/ncc-sidecar-event-ack.patch \
   && patch -p1 < /tmp/ncc-sidecar-event-ack.patch \
@@ -80,6 +82,14 @@ RUN patch --dry-run -p1 < /tmp/ncc-sidecar-event-ack.patch \
        patch --dry-run -p1 < /tmp/ncc-sidecar-profile-publish.patch \
        && patch -p1 < /tmp/ncc-sidecar-profile-publish.patch; \
      fi \
+  && if ! grep -q 'requiredRoleForPanelRoute' src/panel-auth.js; then \
+       patch --dry-run -p1 < /tmp/ncc-sidecar-agent-roles.patch \
+       && patch -p1 < /tmp/ncc-sidecar-agent-roles.patch; \
+     fi \
+  && if ! grep -q 'ncc-api/services/:id/config' src/routes/panel-services.js; then \
+       patch --dry-run -p1 < /tmp/ncc-sidecar-service-config.patch \
+       && patch -p1 < /tmp/ncc-sidecar-service-config.patch; \
+     fi \
   && npm ci \
   && npm --prefix ui ci \
   && npm --prefix ui run build \
@@ -121,6 +131,8 @@ COPY container/sidecar/recreate.mjs /app/recreate.mjs
 # is published on a real profile change or explicit republish, not on every
 # locator refresh.
 COPY container/sidecar/profile-publish.mjs /app/profile-publish.mjs
+COPY container/sidecar/agent-roles.mjs /app/agent-roles.mjs
+COPY container/sidecar/service-config.mjs /app/service-config.mjs
 # ncc-06-js imports nostr-tools without declaring it in its own package manifest.
 RUN npm install --prefix /app --no-save --omit=dev nostr-tools@2.19.4
 USER ${SIDECAR_UID}:${SIDECAR_GID}
