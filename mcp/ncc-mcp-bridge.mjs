@@ -88,6 +88,25 @@ function textResult(data, isError = false) {
   };
 }
 
+function normalizeAllowedPubkeysInput(value) {
+  if (typeof value !== 'string') return value;
+  return value
+    .split(/[\s,]+/)
+    .map((entry) => entry.trim())
+    .filter(Boolean)
+    .map((entry) => {
+      if (entry.toLowerCase().startsWith('npub1')) {
+        const decoded = nip19.decode(entry.toLowerCase());
+        if (decoded.type !== 'npub' || typeof decoded.data !== 'string') {
+          throw new Error(`Invalid npub in allowedPubkeys: ${entry}`);
+        }
+        return decoded.data.toLowerCase();
+      }
+      return entry;
+    })
+    .join(',');
+}
+
 function normalizeServiceIds(serviceId, serviceIds, fallback = []) {
   const list = [];
   if (typeof serviceId === 'string' && serviceId.trim()) list.push(serviceId.trim());
@@ -289,7 +308,7 @@ async function main() {
 
   const server = new McpServer({
     name: 'ncc-server',
-    version: '0.1.2',
+    version: '0.1.4',
   });
 
   server.resource(
@@ -528,16 +547,32 @@ async function main() {
 
   server.tool(
     'ncc_update_service_config',
-    'Modify allowlisted configuration settings for blossom, search, or relay and recreate the affected container(s) (requires agent:configure role). Set dryRun=true to validate and preview changes without applying.',
+    'Modify allowlisted configuration settings for blossom, search, or relay and recreate the affected container(s) (requires agent:configure role). Accepts npub1… or 64-char hex in blossom allowedPubkeys. Set dryRun=true to validate and preview changes without applying.',
     {
       serviceId: z.string().min(1).describe('Service ID (blossom, search, or relay)'),
       settings: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).describe('Key-value map of allowlisted settings to update'),
       dryRun: z.boolean().optional().describe('If true, validate and preview the config diff without writing .env or recreating containers'),
     },
     safeTool(async ({ serviceId, settings, dryRun }) => {
+      const normalizedSettings = { ...settings };
+      if (serviceId.toLowerCase() === 'blossom' && typeof normalizedSettings.allowedPubkeys === 'string') {
+        normalizedSettings.allowedPubkeys = normalizeAllowedPubkeysInput(normalizedSettings.allowedPubkeys);
+      }
       const suffix = dryRun ? '?dryRun=1' : '';
-      const result = await callApi('PUT', `/services/${encodeURIComponent(serviceId)}/config${suffix}`, settings);
+      const result = await callApi('PUT', `/services/${encodeURIComponent(serviceId)}/config${suffix}`, normalizedSettings);
       return textResult(result);
+    }),
+  );
+
+  server.tool(
+    'ncc_list_escalations',
+    'List operator escalation tickets (defaults to open) so agents can inspect existing tickets before opening a new one.',
+    {
+      status: z.enum(['open', 'acknowledged', 'resolved', 'all']).default('open').describe('Filter escalations by status'),
+    },
+    safeTool(async ({ status }) => {
+      const query = status === 'all' ? '' : `?status=${encodeURIComponent(status)}`;
+      return textResult(await callApi('GET', `/escalations${query}`));
     }),
   );
 

@@ -1,6 +1,6 @@
 {
   "name": "@imattau/ncc-mcp",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "NIP-98 & ncc:// MCP bridge for safely diagnosing and remediating ncc-server nodes",
   "type": "module",
   "bin": {
