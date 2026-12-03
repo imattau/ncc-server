@@ -36,6 +36,12 @@ if (fs.existsSync(bundlePath)) {
   for (const file of ['ncc-mcp-bridge.mjs', 'ncc-resolver.mjs', 'nip98-client.mjs', 'package.json']) {
     fs.copyFileSync(path.join(mcpDir, file), path.join(libDir, file));
   }
+  const skillSrc = path.resolve(mcpDir, '..', 'skills', 'ncc-server-ops', 'SKILL.md');
+  if (fs.existsSync(skillSrc)) {
+    const skillDestDir = path.join(libDir, 'skills', 'ncc-server-ops');
+    fs.mkdirSync(skillDestDir, { recursive: true });
+    fs.copyFileSync(skillSrc, path.join(skillDestDir, 'SKILL.md'));
+  }
   const nodeModules = path.join(mcpDir, 'node_modules');
   if (fs.existsSync(nodeModules)) {
     fs.cpSync(nodeModules, path.join(libDir, 'node_modules'), {

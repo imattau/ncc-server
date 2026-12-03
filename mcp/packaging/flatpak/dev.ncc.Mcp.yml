@@ -17,8 +17,9 @@ modules:
   - name: ncc-mcp
     buildsystem: simple
     build-commands:
-      - install -d /app/share/ncc-mcp /app/bin /app/share/icons/hicolor/scalable/apps /app/share/applications /app/share/metainfo
+      - install -d /app/share/ncc-mcp /app/share/ncc-mcp/skills/ncc-server-ops /app/bin /app/share/icons/hicolor/scalable/apps /app/share/applications /app/share/metainfo
       - cp -r mcp/ncc-mcp-bridge.mjs mcp/ncc-resolver.mjs mcp/nip98-client.mjs mcp/package.json mcp/node_modules /app/share/ncc-mcp/
+      - install -Dm644 skills/ncc-server-ops/SKILL.md /app/share/ncc-mcp/skills/ncc-server-ops/SKILL.md
       - |
         cat <<'EOF' > /app/bin/ncc-mcp
         #!/usr/bin/env sh
