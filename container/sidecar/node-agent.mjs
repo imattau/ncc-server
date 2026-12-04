@@ -43,6 +43,7 @@ import {
   readAllowedServiceConfig,
   updateEnvText,
 } from './service-config.mjs';
+import { startAdminListSync } from './admin-list-sync.mjs';
 
 const DOCKER_SOCKET = process.env.NCC_DOCKER_SOCKET || '/var/run/docker.sock';
 // Path of the same socket on the host, used as the bind source when the
@@ -82,6 +83,13 @@ const CADDY_RELOAD_TIMEOUT_MS = 20_000;
 const BUNDLE_ENV_FILE = process.env.NCC_BUNDLE_ENV_FILE || '/var/lib/ncc-server/.env';
 const DITTO_ENV_FILE = process.env.NCC_DITTO_ENV_FILE || '/var/lib/ncc-server/ditto-relay.env';
 const BLOSSOM_DATA_DIR = process.env.NCC_BLOSSOM_DATA_DIR || '/var/lib/blossom';
+// The sidecar admin list (loopback only) is mirrored to a file that Blossom
+// mounts read-only, so its NIP-98 sign-in uses the same admin keys as the
+// NCC panel. See admin-list-sync.mjs.
+const ADMIN_LIST_ENABLED = process.env.NCC_ADMIN_LIST_ENABLED !== '0';
+const ADMIN_LIST_URL = process.env.NCC_ADMIN_LIST_URL || 'http://127.0.0.1:3000/api/admins';
+const ADMIN_LIST_FILE = process.env.NCC_ADMIN_LIST_FILE || '/var/lib/ncc-server/admins/admins.json';
+const ADMIN_LIST_INTERVAL_MS = Number(process.env.NCC_ADMIN_LIST_INTERVAL_MS || 30_000);
 const METRICS_HISTORY_INTERVAL_MS = 60_000;
 const METRICS_HISTORY_LIMIT = 60;
 const metricsHistory = [];
@@ -2129,4 +2137,12 @@ const server = http.createServer(async (request, response) => {
 server.listen(PORT, HOST, () => {
   console.log(`[node-agent] listening on http://${HOST}:${PORT} for project ${PROJECT}`);
   cleanupUpdateHelpers();
+  if (ADMIN_LIST_ENABLED) {
+    console.log(`[node-agent] mirroring admin list ${ADMIN_LIST_URL} -> ${ADMIN_LIST_FILE}`);
+    startAdminListSync({
+      url: ADMIN_LIST_URL,
+      filePath: ADMIN_LIST_FILE,
+      intervalMs: ADMIN_LIST_INTERVAL_MS,
+    });
+  }
 });

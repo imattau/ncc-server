@@ -409,8 +409,16 @@ sidecar. Do not add the raw `https://<PUBLIC_IPV4>:8445` URL: clients that
 validate TLS will reject the self-signed certificate.
 
 Include `BLOSSOM_DATA_DIR` in backups. It can grow with every upload, so monitor
-the disk and adjust retention. The Blossom admin dashboard is disabled by
-default; this panel does not manage it.
+the disk and adjust retention. Blossom's own admin console is enabled at
+`https://<PUBLIC_IPV4>:8445/admin` (or `ncc://<npub>.blossom/admin`). NIP-98
+sign-in uses the same admin keys as the NCC panel: the node-agent mirrors the
+sidecar admin list to `${NCC_ADMIN_LIST_DIR}/admins.json`, which Blossom mounts
+at `/run/ncc`, so adding or removing an admin in **Admin → Admins** applies
+within `NCC_ADMIN_LIST_INTERVAL_MS` (30 seconds by default). NIP-98 sign-in is
+built into releases that include `patches/blossom-ncc-admin.patch`; older
+`ncc-server-blossom` images keep using HTTP Basic Auth
+(`BLOSSOM_DASHBOARD_PASSWORD`). Set `BLOSSOM_DASHBOARD_ENABLED=false` to disable
+the console. See [Blossom](blossom.md) for details.
 
 ## Manage administrators
 

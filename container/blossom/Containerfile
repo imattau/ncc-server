@@ -1,13 +1,50 @@
-ARG BLOSSOM_BASE_IMAGE=ghcr.io/hzrd149/blossom-server:6.5.0
-FROM ${BLOSSOM_BASE_IMAGE}
+# syntax=docker/dockerfile:1
+#
+# Blossom is built from the pinned upstream source with the NCC admin patch
+# (patches/blossom-ncc-admin.patch). Patching source rather than layering a
+# fork image keeps the release self-contained and reproducible.
+#
+# Regenerate the patch after changing the fork:
+#   git -C ~/workspace/blossom-server diff v6.5.0..ncc-admin-nostr \
+#     > patches/blossom-ncc-admin.patch
+ARG DENO_IMAGE=denoland/deno:debian
+ARG BLOSSOM_REPO=https://github.com/hzrd149/blossom-server.git
+ARG BLOSSOM_REV=v6.5.0
 
-# The upstream image runs as root. Keep the same Deno install, but give the
-# server a fixed non-root account and writable state under /data.
+# Browser assets are architecture-independent; build natively rather than
+# running Deno and native CSS tooling under QEMU for each target architecture.
+FROM --platform=$BUILDPLATFORM ${DENO_IMAGE} AS build
+ARG BLOSSOM_REPO
+ARG BLOSSOM_REV
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends ca-certificates git \
+  && rm -rf /var/lib/apt/lists/*
+RUN git clone --filter=blob:none "$BLOSSOM_REPO" /app \
+  && git -C /app fetch --depth 1 origin "$BLOSSOM_REV" \
+  && git -C /app checkout --detach FETCH_HEAD
+COPY patches/blossom-ncc-admin.patch /tmp/blossom-ncc-admin.patch
+RUN git -C /app apply --check /tmp/blossom-ncc-admin.patch \
+  && git -C /app apply /tmp/blossom-ncc-admin.patch
+# Serialize asset tasks to avoid concurrent esbuild installation into a cold cache.
+RUN cd /app && deno task --jobs 1 build
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Runtime image
+#
+# Debian (glibc) is required by sharp and @libsql/client's native binaries.
+# The landing/admin JS and CSS are pre-built in the build stage.
+# ─────────────────────────────────────────────────────────────────────────────
+FROM ${DENO_IMAGE}
 ARG BLOSSOM_UID=998
 ARG BLOSSOM_GID=998
 
+WORKDIR /app
+
+# Debian's ffmpeg package provides ffmpeg and ffprobe for video optimization.
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends passwd \
+  && apt-get install -y --no-install-recommends ffmpeg passwd \
+  && ffmpeg -version \
+  && ffprobe -version \
   && rm -rf /var/lib/apt/lists/* \
   && groupadd --gid "$BLOSSOM_GID" blossom \
   && useradd --uid "$BLOSSOM_UID" --gid "$BLOSSOM_GID" \
@@ -15,12 +52,19 @@ RUN apt-get update \
   && mkdir -p /data \
   && chown -R "$BLOSSOM_UID:$BLOSSOM_GID" /data /deno-dir
 
+COPY --from=build /app/deno.json /app/deno.lock /app/tailwind.config.js /app/main.ts ./
+COPY --from=build /app/public/ ./public/
+COPY --from=build /app/src/ ./src/
+
+# Warm the target architecture's Deno module cache. The libsql native binary
+# is fetched on first use at runtime: loading it under QEMU crashes.
+RUN deno cache main.ts
+
 COPY container/blossom/entrypoint.sh /usr/local/bin/ncc-blossom-entrypoint
 RUN chmod 0755 /usr/local/bin/ncc-blossom-entrypoint
 
 # The root filesystem is read-only at runtime. Keep Deno's cache on the data
-# volume; the native libsql binary is fetched on first use, and the module cache
-# persists across restarts.
+# volume; the module cache persists across restarts.
 ENV HOME=/data \
     DENO_DIR=/data/.deno \
     DENO_NO_UPDATE_CHECK=1

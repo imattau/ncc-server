@@ -78,7 +78,8 @@ jobs:
             context: .
             file: container/blossom/Containerfile
             build_args: |
-              BLOSSOM_BASE_IMAGE=ghcr.io/hzrd149/blossom-server:6.5.0
+              BLOSSOM_REPO=https://github.com/hzrd149/blossom-server.git
+              BLOSSOM_REV=v6.5.0
               BLOSSOM_UID=998
               BLOSSOM_GID=998
           # Kept published for operators who still want npanel, but it is no

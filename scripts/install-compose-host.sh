@@ -234,6 +234,12 @@ ensure_env_default BLOSSOM_UID 998
 ensure_env_default BLOSSOM_GID 998
 ensure_env_default BLOSSOM_BODY_MAX_SIZE 100MB
 ensure_env_default BLOSSOM_MAX_UPLOAD_BYTES 104857600
+ensure_env_default BLOSSOM_DASHBOARD_ENABLED true
+ensure_env_default BLOSSOM_DASHBOARD_AUTH nip98
+ensure_env_default BLOSSOM_DASHBOARD_USERNAME admin
+ensure_env_default BLOSSOM_DASHBOARD_ADMINS_FILE /run/ncc/admins.json
+ensure_env_default NCC_ADMIN_LIST_DIR /var/lib/ncc-server/admins
+ensure_env_default NCC_ADMIN_LIST_INTERVAL_MS 30000
 install -d -o "$BLOSSOM_UID" -g "$BLOSSOM_GID" -m 0750 "$BLOSSOM_DATA_DIR"
 install -d -o "$SEARCH_UID" -g "$SEARCH_GID" -m 0750 "$SEARCH_DATA_DIR"
 install -d -o "$TOR_UID" -g "$TOR_GID" -m 0750 "$TOR_DATA_DIR"
@@ -260,6 +266,9 @@ UPGRADE_STATE_DIR="${NCC_UPGRADE_STATE_DIR:-/var/lib/ncc-server-upgrade}"
 RELEASE_DIR="${NCC_RELEASE_DIR:-/var/lib/ncc-server-release}"
 install -d -o root -g root -m 0750 "$UPGRADE_STATE_DIR"
 install -d -o root -g root -m 0755 "$RELEASE_DIR"
+# The node-agent writes the sidecar admin-list snapshot here; Blossom mounts
+# the directory read-only at /run/ncc so its NIP-98 sign-in uses the same keys.
+install -d -o root -g root -m 0755 "${NCC_ADMIN_LIST_DIR:-/var/lib/ncc-server/admins}"
 install -m 0755 "$PROJECT_DIR/scripts/ncc-server-upgrade" /usr/local/sbin/ncc-server-upgrade
 install -m 0644 "$PROJECT_DIR/systemd/ncc-server-upgrade.service" /etc/systemd/system/ncc-server-upgrade.service
 install -m 0644 "$PROJECT_DIR/systemd/ncc-server-upgrade.path" /etc/systemd/system/ncc-server-upgrade.path

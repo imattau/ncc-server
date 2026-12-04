@@ -110,6 +110,11 @@ services:
       NCC_CADDY_CONFIG_DIR: /var/lib/ncc-server/caddy
       NCC_BUNDLE_ENV_FILE: /var/lib/ncc-server/.env
       NCC_DITTO_ENV_FILE: /var/lib/ncc-server/ditto-relay.env
+      # Mirror the sidecar's admin list to a file Blossom mounts read-only.
+      # Its NIP-98 console then accepts the same keys as the NCC panel.
+      NCC_ADMIN_LIST_URL: "http://127.0.0.1:3000/api/admins"
+      NCC_ADMIN_LIST_FILE: "/var/lib/ncc-server/admins/admins.json"
+      NCC_ADMIN_LIST_INTERVAL_MS: "${NCC_ADMIN_LIST_INTERVAL_MS:-30000}"
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - "${NCC_UPGRADE_STATE_DIR:-/var/lib/ncc-server-upgrade}:/var/lib/ncc-server-upgrade"
@@ -118,6 +123,7 @@ services:
       - ./.env:/var/lib/ncc-server/.env
       - "${DITTO_ENV_FILE}:/var/lib/ncc-server/ditto-relay.env"
       - "${BLOSSOM_DATA_DIR:-/var/lib/blossom}:/var/lib/blossom:ro"
+      - "${NCC_ADMIN_LIST_DIR:-/var/lib/ncc-server/admins}:/var/lib/ncc-server/admins"
     restart: unless-stopped
     read_only: true
     cap_drop:
@@ -239,10 +245,25 @@ services:
       BLOSSOM_LANDING_ENABLED: "${BLOSSOM_LANDING_ENABLED:-true}"
       BLOSSOM_REPORT_ENABLED: "${BLOSSOM_REPORT_ENABLED:-true}"
       BLOSSOM_REMOVE_WHEN_NO_OWNERS: "${BLOSSOM_REMOVE_WHEN_NO_OWNERS:-false}"
+      BLOSSOM_DASHBOARD_ENABLED: "${BLOSSOM_DASHBOARD_ENABLED:-true}"
+      BLOSSOM_DASHBOARD_USERNAME: "${BLOSSOM_DASHBOARD_USERNAME:-admin}"
+      BLOSSOM_DASHBOARD_PASSWORD: "${BLOSSOM_DASHBOARD_PASSWORD:-}"
+      # NIP-98 sign-in for the admin console. The release image applies
+      # patches/blossom-ncc-admin.patch to upstream Blossom; older images
+      # ignore these keys and fall back to Basic Auth. The defaults use the
+      # same admin keys as the NCC panel and the NCC operator identity for
+      # ncc:// addressing.
+      BLOSSOM_DASHBOARD_AUTH: "${BLOSSOM_DASHBOARD_AUTH:-nip98}"
+      BLOSSOM_DASHBOARD_ADMINS: "${BLOSSOM_DASHBOARD_ADMINS:-}"
+      BLOSSOM_DASHBOARD_ADMINS_FILE: "${BLOSSOM_DASHBOARD_ADMINS_FILE:-/run/ncc/admins.json}"
+      BLOSSOM_NCC_NPUB: "${BLOSSOM_NCC_NPUB:-}"
+      BLOSSOM_NCC_SERVICE: "${BLOSSOM_NCC_SERVICE:-blossom}"
+      NCC_OPERATOR_PUBKEY: "${NCC_OPERATOR_PUBKEY:-}"
     ports:
       - "127.0.0.1:3240:3000"
     volumes:
       - "${BLOSSOM_DATA_DIR:-/var/lib/blossom}:/data"
+      - "${NCC_ADMIN_LIST_DIR:-/var/lib/ncc-server/admins}:/run/ncc:ro"
     restart: unless-stopped
     read_only: true
     cap_drop:

@@ -22,6 +22,16 @@ media_enabled="${BLOSSOM_MEDIA_ENABLED:-false}"
 landing_enabled="${BLOSSOM_LANDING_ENABLED:-true}"
 report_enabled="${BLOSSOM_REPORT_ENABLED:-true}"
 remove_no_owners="${BLOSSOM_REMOVE_WHEN_NO_OWNERS:-false}"
+dashboard_enabled="${BLOSSOM_DASHBOARD_ENABLED:-true}"
+dashboard_auth="${BLOSSOM_DASHBOARD_AUTH:-nip98}"
+dashboard_username="${BLOSSOM_DASHBOARD_USERNAME:-admin}"
+dashboard_password="${BLOSSOM_DASHBOARD_PASSWORD:-}"
+dashboard_admins="${BLOSSOM_DASHBOARD_ADMINS:-}"
+dashboard_admins_file="${BLOSSOM_DASHBOARD_ADMINS_FILE:-/run/ncc/admins.json}"
+# Fall back to the node operator identity so ncc:// addressing works without
+# a second setting. NCC_OPERATOR_PUBKEY is a public key.
+ncc_npub="${BLOSSOM_NCC_NPUB:-${NCC_OPERATOR_PUBKEY:-}}"
+ncc_service="${BLOSSOM_NCC_SERVICE:-blossom}"
 
 case "$max_upload" in
   ''|*[!0-9]*) echo 'BLOSSOM_MAX_UPLOAD_BYTES must be a positive integer' >&2; exit 2 ;;
@@ -38,12 +48,83 @@ done
 case "$title" in
   ''|*[!A-Za-z0-9._\ -]*) echo 'BLOSSOM_LANDING_TITLE may only contain letters, digits, spaces, dots and dashes' >&2; exit 2 ;;
 esac
-for flag in "$mirror_enabled" "$list_enabled" "$media_enabled" "$landing_enabled" "$report_enabled" "$remove_no_owners"; do
+for flag in "$mirror_enabled" "$list_enabled" "$media_enabled" "$landing_enabled" "$report_enabled" "$remove_no_owners" "$dashboard_enabled"; do
   case "$flag" in
     true|false) ;;
     *) echo "Blossom boolean flags must be true or false (got: $flag)" >&2; exit 2 ;;
   esac
 done
+
+case "$dashboard_username" in
+  ''|*[!A-Za-z0-9._@-]*) echo 'BLOSSOM_DASHBOARD_USERNAME may only contain letters, digits, dots, at signs, underscores and dashes' >&2; exit 2 ;;
+esac
+
+# Build the auth method list: basic and/or nip98, deduplicated, as a YAML
+# flow sequence. NIP-98 is the patched image's npub sign-in.
+dashboard_auth_items=""
+dashboard_auth_seen=""
+for method in $(printf '%s' "$dashboard_auth" | tr ',' ' '); do
+  case "$method" in
+    basic|nip98) ;;
+    *) echo "BLOSSOM_DASHBOARD_AUTH must contain basic and/or nip98 (got: $method)" >&2; exit 2 ;;
+  esac
+  case ",$dashboard_auth_seen," in
+    *",$method,"*) continue ;;
+  esac
+  dashboard_auth_seen="${dashboard_auth_seen:+$dashboard_auth_seen,}$method"
+  dashboard_auth_items="${dashboard_auth_items:+$dashboard_auth_items, }$method"
+done
+if [ -z "$dashboard_auth_items" ]; then
+  echo 'BLOSSOM_DASHBOARD_AUTH must contain at least one of basic or nip98' >&2
+  exit 2
+fi
+dashboard_auth_yaml="[$dashboard_auth_items]"
+
+# Optional static admin keys for NIP-98. The bundle normally supplies the live
+# list through adminsFile instead; this is for one-off testing or a fallback.
+dashboard_admins_items=""
+for pk in $(printf '%s' "$dashboard_admins" | tr ',' ' '); do
+  pk_clean="$(printf '%s' "$pk" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+  [ -n "$pk_clean" ] || continue
+  if ! printf '%s' "$pk_clean" | grep -Eq '^(npub1[02-9ac-hj-np-z]{20,}|[0-9a-f]{64})$'; then
+    echo "BLOSSOM_DASHBOARD_ADMINS must contain 64-char hex pubkeys or npubs (got: $pk_clean)" >&2
+    exit 2
+  fi
+  dashboard_admins_items="${dashboard_admins_items:+$dashboard_admins_items, }\"$pk_clean\""
+done
+dashboard_admins_yaml="[$dashboard_admins_items]"
+
+case "$dashboard_admins_file" in
+  '') ;;
+  /*) case "$dashboard_admins_file" in *[!A-Za-z0-9._/-]*) echo 'BLOSSOM_DASHBOARD_ADMINS_FILE must be an absolute path' >&2; exit 2 ;; esac ;;
+  *) echo 'BLOSSOM_DASHBOARD_ADMINS_FILE must be empty or an absolute path' >&2; exit 2 ;;
+esac
+
+if [ -n "$ncc_npub" ] && ! printf '%s' "$ncc_npub" | grep -Eq '^(npub1[02-9ac-hj-np-z]{20,}|[0-9a-f]{64})$'; then
+  echo "BLOSSOM_NCC_NPUB must be empty, a 64-char hex pubkey, or an npub (got: $ncc_npub)" >&2
+  exit 2
+fi
+if ! printf '%s' "$ncc_service" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9._~-]{0,127}$'; then
+  echo "BLOSSOM_NCC_SERVICE must be a valid NCC service id (got: $ncc_service)" >&2
+  exit 2
+fi
+ncc_npub="$(printf '%s' "$ncc_npub" | tr '[:upper:]' '[:lower:]')"
+
+# The password lands in a double-quoted YAML scalar. Refuse control
+# characters (a newline would break the document) and escape backslashes and
+# quotes. An empty value makes Blossom generate a random password at startup
+# and log it to stdout.
+dashboard_password_yaml='""'
+if [ -n "$dashboard_password" ]; then
+  password_length="$(printf '%s' "$dashboard_password" | wc -c)"
+  password_printable_length="$(printf '%s' "$dashboard_password" | LC_ALL=C tr -cd ' -~' | wc -c)"
+  if [ "$password_length" -ne "$password_printable_length" ]; then
+    echo 'BLOSSOM_DASHBOARD_PASSWORD must be printable ASCII without control characters' >&2
+    exit 2
+  fi
+  dashboard_password_escaped="$(printf '%s' "$dashboard_password" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')"
+  dashboard_password_yaml="\"${dashboard_password_escaped}\""
+fi
 
 require_pubkey_rule="false"
 pubkeys_yaml=""
@@ -126,7 +207,16 @@ report:
   enabled: ${report_enabled}
 
 dashboard:
-  enabled: false
+  enabled: ${dashboard_enabled}
+  auth: ${dashboard_auth_yaml}
+  username: "${dashboard_username}"
+  password: ${dashboard_password_yaml}
+  admins: ${dashboard_admins_yaml}
+  adminsFile: "${dashboard_admins_file}"
+
+ncc:
+  npub: "${ncc_npub}"
+  service: "${ncc_service}"
 
 network:
   trustedProxies:

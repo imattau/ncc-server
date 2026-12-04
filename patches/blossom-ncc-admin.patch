@@ -1,0 +1,1561 @@
+diff --git a/config.example.yml b/config.example.yml
+index 1ba5c60..08785d1 100644
+--- a/config.example.yml
++++ b/config.example.yml
+@@ -439,20 +439,51 @@ report:
+ 
+ # ---------------------------------------------------------------------------
+ # Admin dashboard  (disabled by default)
+-# Failed logins are throttled per client IP after 5 attempts, with 1–60 second
+-# exponential backoff. Failures reset after a successful login or 15 idle minutes.
+-# Tracking is process-local (up to 10,000 IPs, oldest evicted when full).
+-# Behind a reverse proxy, configure network.trustedProxies for per-client limits.
++# The console shell and assets are public; /admin/api is authenticated.
++# Basic Auth attempts are throttled per client IP after 5 failures, with 1–60
++# second exponential backoff. Failures reset after a successful login or 15
++# idle minutes. Behind a reverse proxy, configure network.trustedProxies for
++# per-client limits.
+ # ---------------------------------------------------------------------------
+ 
+ # dashboard:
+-#   # Enable the new admin console shell at /admin and management API at /admin/api.
+-#   # Protected by HTTP Basic Auth. Disabled by default — opt in explicitly.
++#   # Enable the admin console shell at /admin and management API at /admin/api.
++#   # Disabled by default — opt in explicitly.
+ #   enabled: true
+ #
+-#   # HTTP Basic Auth credentials for the admin dashboard.
++#   # Accepted authentication methods. "basic" is HTTP Basic Auth; "nip98"
++#   # accepts a kind 27235 event signed per request by an admin key (NIP-07 or
++#   # NIP-46 in the browser). List both to allow either.
++#   auth: [basic]
++#
++#   # HTTP Basic Auth credentials.
+ #   username: admin
+ #
+-#   # If blank, a random password is generated at startup and printed to stdout.
+-#   # Set an explicit password for stable deployments.
++#   # If blank and basic auth is enabled, a random password is generated at
++#   # startup and printed to stdout. Set an explicit password for stable
++#   # deployments.
+ #   password: ""
++#
++#   # Nostr public keys (hex or npub) allowed to sign in with NIP-98.
++#   admins: []
++#
++#   # Optional JSON file with more admin keys, re-read when its mtime changes:
++#   # either ["npub1…", …] or {"admins": […]}. The NCC bundle points this at
++#   # the node admin list so one list governs both admin surfaces.
++#   adminsFile: ""
++#
++#   # Extra origins accepted in a NIP-98 "u" tag, besides the request origin
++#   # and any ncc:// origin. Useful when a reverse proxy changes the Host.
++#   origins: []
++
++# ---------------------------------------------------------------------------
++# ncc:// addressing (optional)
++# ---------------------------------------------------------------------------
++
++# ncc:
++#   # The NCC identity this Blossom service is published under. When set, blob
++#   # descriptor "url" fields use ncc://<npub>.<service>/… instead of https://.
++#   # NCC Browser can then fetch media directly through its protocol handler.
++#   # Leave empty for normal HTTP(S) descriptors.
++#   npub: ""
++#   service: blossom
+diff --git a/main.ts b/main.ts
+index f7b4fe4..53ed085 100755
+--- a/main.ts
++++ b/main.ts
+@@ -25,6 +25,7 @@ import { HttpMetrics } from "./src/metrics/http.ts";
+ import { instrumentStorage } from "./src/metrics/storage.ts";
+ import { InventoryCollector } from "./src/metrics/inventory.ts";
+ import { PruneMetrics } from "./src/metrics/prune.ts";
++import { AdminDirectory } from "./src/admin/server/admin-list.ts";
+ import packageInfo from "./deno.json" with { type: "json" };
+ 
+ const configPath = Deno.args[0] ?? "config.yml";
+@@ -108,10 +109,12 @@ const pool = initPool(
+ );
+ console.log(`  Workers:  ${pool.size} upload workers`);
+ 
+-// Resolve admin dashboard password (auto-generate if blank).
+-// The password is used directly by Hono's basicAuth middleware in the admin router.
++// Resolve admin dashboard credentials. Basic Auth still auto-generates a
++// password when it is enabled and none was set; NIP-98 needs an admin key
++// list and silently locks everyone out if both sources are empty.
+ if (config.dashboard.enabled) {
+-  if (!config.dashboard.password) {
++  const methods = config.dashboard.auth;
++  if (methods.includes("basic") && !config.dashboard.password) {
+     // Generate a random 20-char alphanumeric password and patch config in memory
+     const bytes = new Uint8Array(15);
+     crypto.getRandomValues(bytes);
+@@ -121,6 +124,19 @@ if (config.dashboard.enabled) {
+     config.dashboard.password = generated;
+     console.log(`  Admin:    password auto-generated: ${generated}`);
+   }
++  if (methods.includes("nip98")) {
++    const directory = new AdminDirectory(config.dashboard);
++    if (!(await directory.hasAdmins())) {
++      console.warn(
++        "  Admin:    NIP-98 is enabled but no admin keys are configured (dashboard.admins or dashboard.adminsFile) — every sign-in will be rejected",
++      );
++    } else {
++      console.log("  Admin:    NIP-98 sign-in enabled");
++    }
++  }
++  if (methods.length === 0) {
++    console.warn("  Admin:    dashboard.auth is empty — every admin API request will be rejected");
++  }
+   console.log("  Admin:    ready");
+ }
+ 
+@@ -213,7 +229,9 @@ const server = Deno.serve(
+       );
+       console.log(
+         "  Admin:   dashboard              " +
+-          (config.dashboard.enabled ? `ready (user=${config.dashboard.username}) — http://${hostname}:${port}/admin` : "disabled"),
++          (config.dashboard.enabled
++            ? `ready (${config.dashboard.auth.length ? config.dashboard.auth.join("+") : "no auth methods"}) — http://${hostname}:${port}/admin`
++            : "disabled"),
+       );
+     },
+   },
+diff --git a/src/admin/client/api/client.ts b/src/admin/client/api/client.ts
+index 47d6bdc..b099457 100644
+--- a/src/admin/client/api/client.ts
++++ b/src/admin/client/api/client.ts
+@@ -38,6 +38,7 @@ import type {
+   PubkeyBanStatus,
+   ReportBanBody,
+ } from "../../contracts/moderation.ts";
++import { authorizationHeader } from "../auth/session.ts";
+ 
+ export class AdminApiError extends Error {
+   constructor(
+@@ -56,18 +57,26 @@ async function request<T>(
+   body?: unknown,
+   signal?: AbortSignal,
+ ): Promise<T> {
+-  // Resolve against location.origin: a page opened as http://user:pass@host/admin would
++  const serialized = body === undefined ? undefined : JSON.stringify(body);
++  const authorization = await authorizationHeader(method, path, serialized);
++  const headers: Record<string, string> = {};
++  if (serialized !== undefined) headers["Content-Type"] = "application/json";
++  if (authorization) headers.Authorization = authorization;
++
++  // Build the absolute URL explicitly: `location.origin` is not reliable for
++  // custom schemes, and a page opened as http://user:pass@host/admin would
+   // otherwise resolve relative URLs to credentialed URLs, which fetch() rejects.
+-  const response = await fetch(new URL(`/admin/api/${path}`, location.origin), {
++  const response = await fetch(`${location.protocol}//${location.host}/admin/api/${path}`, {
+     method,
+     credentials: "same-origin",
+     signal,
+-    headers: body === undefined
+-      ? undefined
+-      : { "Content-Type": "application/json" },
+-    body: body === undefined ? undefined : JSON.stringify(body),
++    headers,
++    body: serialized,
+   });
+   if (!response.ok) {
++    if (response.status === 401 || response.status === 403) {
++      window.dispatchEvent(new Event("ncc-admin-auth-failed"));
++    }
+     const error = await response.json().catch(() => null) as
+       | Partial<AdminApiErrorBody>
+       | null;
+diff --git a/src/admin/client/app.tsx b/src/admin/client/app.tsx
+index a6f16cd..616a38a 100644
+--- a/src/admin/client/app.tsx
++++ b/src/admin/client/app.tsx
+@@ -11,6 +11,7 @@ import { SettingsPage } from "./pages/settings.tsx";
+ import { UserPage, UsersPage } from "./pages/users.tsx";
+ import { EmptyState } from "./components/ui.tsx";
+ import { Link, useLocation } from "./router.tsx";
++import { AuthGate } from "./auth/AuthGate.tsx";
+ 
+ const ROUTES: {
+   pattern: string;
+@@ -51,5 +52,9 @@ export function App() {
+       break;
+     }
+   }
+-  return <Layout>{page}</Layout>;
++  return (
++    <AuthGate>
++      <Layout>{page}</Layout>
++    </AuthGate>
++  );
+ }
+diff --git a/src/admin/client/auth/AuthGate.tsx b/src/admin/client/auth/AuthGate.tsx
+new file mode 100644
+index 0000000..11d65f6
+--- /dev/null
++++ b/src/admin/client/auth/AuthGate.tsx
+@@ -0,0 +1,242 @@
++import { type ReactNode, useEffect, useState } from "react";
++import { NostrConnectSigner } from "applesauce-signers/signers/nostr-connect-signer";
++import { pool } from "../nostr/relays.ts";
++import {
++  type AdminSigner,
++  authorizationHeader,
++  extensionSigner,
++  hasExtension,
++  setActiveSigner,
++} from "./session.ts";
++
++NostrConnectSigner.pool = pool;
++
++interface AuthInfo {
++  methods: ("basic" | "nip98")[];
++  ncc: { npub: string; service: string };
++}
++
++type Status = "loading" | "gate" | "verifying" | "ready" | "error";
++
++async function probe(): Promise<{ ok: true } | { ok: false; status: number; message: string }> {
++  const authorization = await authorizationHeader("GET", "session");
++  const response = await fetch("/admin/api/session", {
++    credentials: "same-origin",
++    headers: authorization ? { Authorization: authorization } : undefined,
++  });
++  if (response.ok) return { ok: true };
++  const body = await response.json().catch(() => null) as { error?: unknown } | null;
++  return {
++    ok: false,
++    status: response.status,
++    message: typeof body?.error === "string" ? body.error : `Request failed (${response.status})`,
++  };
++}
++
++export function AuthGate({ children }: { children: ReactNode }) {
++  const [info, setInfo] = useState<AuthInfo | null>(null);
++  const [status, setStatus] = useState<Status>("loading");
++  const [error, setError] = useState("");
++  const [bunker, setBunker] = useState("");
++  const [connecting, setConnecting] = useState(false);
++
++  useEffect(() => {
++    let cancelled = false;
++    fetch("/admin/auth-info")
++      .then((response) => response.ok ? response.json() : Promise.reject(new Error(`HTTP ${response.status}`)))
++      .then((value: AuthInfo) => {
++        if (cancelled) return;
++        setInfo(value);
++        // Basic-only deployments keep the familiar browser password prompt.
++        if (value.methods.length === 1 && value.methods[0] === "basic") {
++          void basicSignIn();
++        } else {
++          setStatus("gate");
++        }
++      })
++      .catch((cause: unknown) => {
++        if (cancelled) return;
++        setError(cause instanceof Error ? cause.message : String(cause));
++        setStatus("error");
++      });
++    return () => {
++      cancelled = true;
++    };
++  }, []);
++
++  useEffect(() => {
++    const onUnauthorized = () => {
++      setActiveSigner(null);
++      setStatus("gate");
++    };
++    window.addEventListener("ncc-admin-auth-failed", onUnauthorized);
++    return () => window.removeEventListener("ncc-admin-auth-failed", onUnauthorized);
++  }, []);
++
++  async function finish(signer: AdminSigner | null): Promise<void> {
++    setConnecting(true);
++    setError("");
++    setStatus("verifying");
++    setActiveSigner(signer);
++    try {
++      const result = await probe();
++      if (!result.ok) {
++        setActiveSigner(null);
++        setError(result.message);
++        setStatus("gate");
++        return;
++      }
++      setStatus("ready");
++    } catch (cause) {
++      setActiveSigner(null);
++      setError(cause instanceof Error ? cause.message : String(cause));
++      setStatus("gate");
++    } finally {
++      setConnecting(false);
++    }
++  }
++
++  async function extensionSignIn(): Promise<void> {
++    try {
++      await finish(await extensionSigner());
++    } catch (cause) {
++      setError(cause instanceof Error ? cause.message : String(cause));
++      setStatus("gate");
++    }
++  }
++
++  async function bunkerSignIn(): Promise<void> {
++    const uri = bunker.trim();
++    if (!uri) {
++      setError("Paste a bunker:// URI from your remote signer");
++      return;
++    }
++    setConnecting(true);
++    setError("");
++    setStatus("verifying");
++    try {
++      const signer = await NostrConnectSigner.fromBunkerURI(uri, {
++        permissions: NostrConnectSigner.buildSigningPermissions([27235]),
++      });
++      const remotePubkey = await signer.getPublicKey();
++      await finish({
++        pubkey: remotePubkey,
++        signEvent: (event) => signer.signEvent(event),
++      });
++    } catch (cause) {
++      setError(cause instanceof Error ? cause.message : String(cause));
++      setStatus("gate");
++      setConnecting(false);
++    }
++  }
++
++  async function basicSignIn(): Promise<void> {
++    await finish(null);
++  }
++
++  if (status === "ready") return <>{children}</>;
++
++  const methods = info?.methods ?? [];
++  const hasNip98 = methods.includes("nip98");
++  const hasBasic = methods.includes("basic");
++
++  return (
++    <div className="flex min-h-screen items-center justify-center bg-base-200 p-4">
++      <div className="card w-full max-w-lg border border-base-300 bg-base-100 shadow-xl">
++        <div className="card-body gap-4">
++          <div>
++            <h1 className="text-2xl font-semibold">🌸 Blossom admin</h1>
++            <p className="mt-1 text-sm text-base-content/60">
++              Sign in with a Nostr key on this server's admin list. No password is sent to the node.
++            </p>
++          </div>
++
++          {status === "loading" && (
++            <div className="flex items-center gap-3" role="status">
++              <span className="loading loading-spinner loading-md" /> Loading sign-in options…
++            </div>
++          )}
++
++          {status === "verifying" && (
++            <div className="flex items-center gap-3" role="status">
++              <span className="loading loading-spinner loading-md" /> Waiting for your signer…
++            </div>
++          )}
++
++          {error && (
++            <div role="alert" className="alert alert-error alert-soft">
++              <span>{error}</span>
++            </div>
++          )}
++
++          {status !== "loading" && status !== "verifying" && (
++            <>
++              {hasNip98 && hasExtension() && (
++                <button
++                  type="button"
++                  className="btn btn-primary"
++                  disabled={connecting}
++                  onClick={() => void extensionSignIn()}
++                >
++                  Sign in with browser extension
++                </button>
++              )}
++
++              {hasNip98 && (
++                <form
++                  className="space-y-2"
++                  onSubmit={(event) => {
++                    event.preventDefault();
++                    void bunkerSignIn();
++                  }}
++                >
++                  <label className="label" htmlFor="bunker-uri">
++                    <span className="label-text">Remote signer (NIP-46)</span>
++                  </label>
++                  <textarea
++                    id="bunker-uri"
++                    className="textarea textarea-bordered h-20 w-full font-mono text-xs"
++                    placeholder="bunker://…"
++                    value={bunker}
++                    onChange={(event) => setBunker(event.target.value)}
++                    disabled={connecting}
++                  />
++                  <button type="submit" className="btn btn-outline w-full" disabled={connecting || !bunker.trim()}>
++                    Connect remote signer
++                  </button>
++                </form>
++              )}
++
++              {hasNip98 && !hasExtension() && (
++                <p className="text-xs text-base-content/50">
++                  No NIP-07 extension detected. Use a bunker:// URI, or open this page in a browser with a signer extension.
++                </p>
++              )}
++
++              {hasBasic && (
++                <div className="divider text-xs text-base-content/40">or</div>
++              )}
++              {hasBasic && (
++                <button
++                  type="button"
++                  className="btn btn-ghost"
++                  disabled={connecting}
++                  onClick={() => void basicSignIn()}
++                >
++                  Use HTTP Basic password
++                </button>
++              )}
++
++              {!hasNip98 && !hasBasic && (
++                <p className="text-sm text-error">
++                  No authentication method is enabled for this dashboard.
++                </p>
++              )}
++            </>
++          )}
++
++        </div>
++      </div>
++    </div>
++  );
++}
+diff --git a/src/admin/client/auth/session.ts b/src/admin/client/auth/session.ts
+new file mode 100644
+index 0000000..15ab1da
+--- /dev/null
++++ b/src/admin/client/auth/session.ts
+@@ -0,0 +1,99 @@
++/**
++ * Browser-side NIP-98 signer session.
++ *
++ * The console has no password prompt of its own: each admin API request is
++ * signed as a kind 27235 event by the connected NIP-07 extension or NIP-46
++ * remote signer. `request()` in api/client.ts calls `authorizationHeader`.
++ */
++
++export interface EventTemplate {
++  kind: number;
++  created_at: number;
++  tags: string[][];
++  content: string;
++}
++
++export interface SignedEvent extends EventTemplate {
++  id: string;
++  pubkey: string;
++  sig: string;
++}
++
++export interface AdminSigner {
++  pubkey: string;
++  signEvent(event: EventTemplate): Promise<SignedEvent>;
++}
++
++interface Nip07Provider {
++  getPublicKey(): Promise<string>;
++  signEvent(event: EventTemplate): Promise<SignedEvent>;
++}
++
++declare global {
++  interface Window {
++    nostr?: Nip07Provider;
++  }
++}
++
++let activeSigner: AdminSigner | null = null;
++
++export function setActiveSigner(signer: AdminSigner | null): void {
++  activeSigner = signer;
++}
++
++export function getActiveSigner(): AdminSigner | null {
++  return activeSigner;
++}
++
++export function hasExtension(): boolean {
++  return typeof window !== "undefined" && !!window.nostr;
++}
++
++/** Wrap a NIP-07 extension as an admin signer. */
++export async function extensionSigner(): Promise<AdminSigner> {
++  if (!window.nostr) throw new Error("No NIP-07 extension is available in this browser");
++  const provider = window.nostr;
++  const pubkey = await provider.getPublicKey();
++  return {
++    pubkey,
++    signEvent: (event) => provider.signEvent(event),
++  };
++}
++
++async function sha256Hex(value: string): Promise<string> {
++  const bytes = new TextEncoder().encode(value);
++  const digest = await crypto.subtle.digest("SHA-256", bytes);
++  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
++}
++
++/** The absolute /admin/api URL the signature covers, on the current origin. */
++export function adminApiUrl(path: string): string {
++  return `${location.protocol}//${location.host}/admin/api/${path.replace(/^\/+/, "")}`;
++}
++
++/**
++ * Build the Authorization header for one request. `body` must be the exact
++ * serialized JSON string that fetch() will send, or undefined for no body.
++ */
++export async function authorizationHeader(
++  method: string,
++  path: string,
++  body?: string,
++): Promise<string | undefined> {
++  const signer = activeSigner;
++  if (!signer) return undefined;
++
++  const tags: string[][] = [
++    ["u", adminApiUrl(path)],
++    ["method", method.toUpperCase()],
++  ];
++  if (body !== undefined) tags.push(["payload", await sha256Hex(body)]);
++
++  const event = await signer.signEvent({
++    kind: 27235,
++    created_at: Math.floor(Date.now() / 1000),
++    tags,
++    content: "",
++  });
++  return `Nostr ${btoa(JSON.stringify(event))}`;
++}
+diff --git a/src/admin/server/admin-list.ts b/src/admin/server/admin-list.ts
+new file mode 100644
+index 0000000..da47b07
+--- /dev/null
++++ b/src/admin/server/admin-list.ts
+@@ -0,0 +1,103 @@
++/**
++ * Resolve the Nostr public keys allowed to use the admin console.
++ *
++ * Two sources are merged:
++ *   - `dashboard.admins` in the config file (static, always available)
++ *   - `dashboard.adminsFile`, a JSON file that is re-read when its mtime
++ *     changes. The NCC bundle writes the node admin list here, so adding or
++ *     removing an admin in the NCC panel takes effect without restarting
++ *     Blossom or rebuilding the image.
++ *
++ * File formats accepted:
++ *   ["npub1…", "hex…"]
++ *   { "admins": ["npub1…", "hex…"] }
++ */
++
++import { nip19 } from "nostr-tools";
++import type { DashboardConfig } from "../../config/schema.ts";
++
++const HEX_64_RE = /^[0-9a-f]{64}$/i;
++const FILE_CHECK_INTERVAL_MS = 1_000;
++
++/** Normalize a hex pubkey or npub to lowercase hex, or return null. */
++export function normalizeAdminPubkey(value: string): string | null {
++  const trimmed = value.trim();
++  if (HEX_64_RE.test(trimmed)) return trimmed.toLowerCase();
++  if (!trimmed.toLowerCase().startsWith("npub1")) return null;
++  try {
++    const decoded = nip19.decode(trimmed.toLowerCase());
++    return decoded.type === "npub" ? decoded.data : null;
++  } catch {
++    return null;
++  }
++}
++
++function normalizeList(value: unknown): Set<string> {
++  const entries = Array.isArray(value)
++    ? value
++    : value && typeof value === "object" && Array.isArray((value as { admins?: unknown }).admins)
++    ? (value as { admins: unknown[] }).admins
++    : [];
++  const pubkeys = new Set<string>();
++  for (const entry of entries) {
++    if (typeof entry !== "string") continue;
++    const pubkey = normalizeAdminPubkey(entry);
++    if (pubkey) pubkeys.add(pubkey);
++  }
++  return pubkeys;
++}
++
++export class AdminDirectory {
++  readonly #configPubkeys: Set<string>;
++  readonly #filePath: string;
++  #filePubkeys = new Set<string>();
++  #fileMtime = -1;
++  #nextFileCheck = 0;
++  #lastWarning = "";
++
++  constructor(dashboard: Pick<DashboardConfig, "admins" | "adminsFile">) {
++    this.#configPubkeys = normalizeList(dashboard.admins);
++    this.#filePath = dashboard.adminsFile.trim();
++  }
++
++  /** Current admin set (config list merged with the file list). */
++  async pubkeys(): Promise<Set<string>> {
++    await this.#refreshFile();
++    const merged = new Set(this.#configPubkeys);
++    for (const pubkey of this.#filePubkeys) merged.add(pubkey);
++    return merged;
++  }
++
++  /** True when at least one admin key is configured from either source. */
++  async hasAdmins(): Promise<boolean> {
++    return (await this.pubkeys()).size > 0;
++  }
++
++  async #refreshFile(): Promise<void> {
++    if (!this.#filePath) return;
++    const now = Date.now();
++    if (now < this.#nextFileCheck) return;
++    this.#nextFileCheck = now + FILE_CHECK_INTERVAL_MS;
++
++    try {
++      const stat = await Deno.stat(this.#filePath);
++      const mtime = stat.mtime?.getTime() ?? -1;
++      if (mtime === this.#fileMtime) return;
++      const text = await Deno.readTextFile(this.#filePath);
++      this.#filePubkeys = normalizeList(JSON.parse(text));
++      this.#fileMtime = mtime;
++      this.#lastWarning = "";
++    } catch (error) {
++      if (error instanceof Deno.errors.NotFound) {
++        this.#filePubkeys = new Set();
++        this.#fileMtime = -1;
++        return;
++      }
++      const message = error instanceof Error ? error.message : String(error);
++      if (message !== this.#lastWarning) {
++        console.warn(`[admin] could not read adminsFile ${this.#filePath}: ${message}`);
++        this.#lastWarning = message;
++      }
++    }
++  }
++}
+diff --git a/src/admin/server/app.ts b/src/admin/server/app.ts
+index 45ddab7..d51bb13 100644
+--- a/src/admin/server/app.ts
++++ b/src/admin/server/app.ts
+@@ -29,8 +29,21 @@ export function buildAdminApp({ config, services }: AdminDependencies): Hono {
+     c.header("X-Content-Type-Options", "nosniff");
+     await next();
+   });
+-  app.use("*", adminAuth(config), adminMutationGuard);
++
++  // Public bootstrap for the console: the shell and assets carry no data, so
++  // they load before sign-in. Only /admin/api/* is authenticated.
++  app.get("/auth-info", (c) =>
++    c.json({
++      methods: config.dashboard.auth,
++      ncc: { npub: config.ncc.npub, service: config.ncc.service },
++    }));
++
++  // The protected management API. NIP-98 or Basic Auth is enforced here, so
++  // the React gate can choose which signer to offer after reading auth-info.
++  app.use("/api/*", adminAuth(config), adminMutationGuard(config));
++  app.get("/api/session", (c) => c.json({ ok: true }));
+   app.route("/api", buildAdminApi(services));
++
+   app.get("/assets/:file", async (c) => {
+     const file = c.req.param("file");
+     if (file !== "client.js" && file !== "styles.css") return c.notFound();
+diff --git a/src/admin/server/middleware/auth.ts b/src/admin/server/middleware/auth.ts
+index 882b324..d2c6414 100644
+--- a/src/admin/server/middleware/auth.ts
++++ b/src/admin/server/middleware/auth.ts
+@@ -1,20 +1,84 @@
+ import { basicAuth } from "@hono/hono/basic-auth";
+ import { HTTPException } from "@hono/hono/http-exception";
+ import type { MiddlewareHandler } from "@hono/hono";
++import { nip19 } from "nostr-tools";
+ import type { Config } from "../../../config/schema.ts";
+ import { getClientIp } from "../../../middleware/client-ip.ts";
++import { AdminDirectory } from "../admin-list.ts";
++import { verifyNip98 } from "./nip98.ts";
+ 
+ const FAILURE_TTL = 15 * 60_000;
+ 
++/** Build the ncc:// origins this deployment can legitimately be opened under. */
++function nccOrigins(config: Config): string[] {
++  const npub = config.ncc.npub;
++  if (!npub) return [];
++  const service = config.ncc.service;
++  const identities = new Set([npub]);
++  try {
++    // The config normalizes to npub, but a client may have opened the hex
++    // form. Accept both so the signed "u" tag matches either spelling.
++    const decoded = nip19.decode(npub);
++    if (decoded.type === "npub") identities.add(decoded.data);
++  } catch { /* Invalid bech32 is already rejected by the config schema. */ }
++  // Host form is what NCC Browser loads (`ncc://<id>.<service>`); the bare
++  // identity form is the display address some clients still sign for.
++  return [...identities].flatMap((identity) => [
++    `ncc://${identity}.${service}`,
++    `ncc://${identity}`,
++  ]);
++}
++
++export function allowedNip98Origins(config: Config): string[] {
++  return [...config.dashboard.origins, ...nccOrigins(config)];
++}
++
++function unauthorized(c: Parameters<MiddlewareHandler>[0], message: string, status: 401 | 403 = 401) {
++  c.header("Cache-Control", "no-store");
++  return c.json({ error: message }, status);
++}
++
+ /** Process-local failure tracking; no timers or per-request sleeps. */
+ export function adminAuth(
+   config: Config,
+   { now = Date.now, maxEntries = 10_000 }: { now?: () => number; maxEntries?: number } = {},
+ ): MiddlewareHandler {
++  const basicEnabled = config.dashboard.auth.includes("basic");
++  const nip98Enabled = config.dashboard.auth.includes("nip98");
+   const authenticate = basicAuth({ username: config.dashboard.username, password: config.dashboard.password });
++  const directory = new AdminDirectory(config.dashboard);
+   const failures = new Map<string, { count: number; updated: number; blockedUntil: number }>();
++
+   return async (c, next) => {
+-    // Missing socket information shares one bucket; never trust raw forwarding headers here.
++    const authorization = c.req.header("Authorization");
++
++    // NIP-98: the signature itself authorizes the request. No password,
++    // cookie or browser challenge is involved, so ncc:// and remote-signer
++    // clients work the same way as a direct HTTPS tab.
++    if (/^Nostr\s+/i.test(authorization ?? "")) {
++      if (!nip98Enabled) {
++        await c.req.raw.body?.cancel();
++        return unauthorized(c, "Nostr authentication is not enabled for this dashboard");
++      }
++      const result = await verifyNip98(c, {
++        admins: await directory.pubkeys(),
++        allowedOrigins: allowedNip98Origins(config),
++        now: () => Math.floor(now() / 1000),
++      });
++      if (!result.ok) {
++        await c.req.raw.body?.cancel();
++        return unauthorized(c, result.message, result.status === 403 ? 403 : 401);
++      }
++      await next();
++      return;
++    }
++
++    if (!basicEnabled) {
++      await c.req.raw.body?.cancel();
++      return unauthorized(c, "This dashboard requires Nostr (NIP-98) authentication");
++    }
++
++    // Basic Auth keeps its existing per-IP throttling and 401 challenge.
+     const key = getClientIp(c) ?? "unknown";
+     const time = now();
+     let previous = failures.get(key);
+@@ -34,7 +98,7 @@ export function adminAuth(
+     } catch (error) {
+       if (!(error instanceof HTTPException) || error.status !== 401) throw error;
+       // The initial browser challenge is not a failed password attempt.
+-      if (c.req.header("Authorization") !== undefined) {
++      if (authorization !== undefined) {
+         const failedAt = now();
+         const current = failures.get(key);
+         const count = current && failedAt - current.updated < FAILURE_TTL ? Math.min(current.count + 1, 11) : 1;
+@@ -61,21 +125,35 @@ export function adminAuth(
+   };
+ }
+ 
+-/** Reject browser mutations from other sites/hosts. Authenticated non-browser clients may omit Origin. */
+-export const adminMutationGuard: MiddlewareHandler = async (c, next) => {
+-  if (!["GET", "HEAD", "OPTIONS"].includes(c.req.method)) {
+-    const origin = c.req.header("Origin");
+-    // Host comparison accommodates TLS termination without trusting forwarded host headers.
+-    let sameHost = false;
+-    try {
+-      const parsed = origin ? new URL(origin) : undefined;
+-      sameHost = !!parsed && ["http:", "https:"].includes(parsed.protocol) && parsed.host === new URL(c.req.url).host;
+-    } catch { /* Invalid origins are rejected below. */ }
+-    const fetchSite = c.req.header("Sec-Fetch-Site");
+-    if ((fetchSite && fetchSite !== "same-origin" && fetchSite !== "none") || (origin && !sameHost)) {
+-      await c.req.raw.body?.cancel();
+-      return c.json({ error: "Cross-origin admin mutation rejected" }, 403);
++/**
++ * Reject browser mutations from other sites/hosts.
++ *
++ * NIP-98 requests are exempt: the signature already binds method, URL and
++ * payload, so a cross-site page cannot forge one. For Basic Auth, accept the
++ * request Host and any configured ncc:// origin (NCC Browser normally rewrites
++ * Origin to the endpoint before forwarding, so this is mostly defensive).
++ */
++export function adminMutationGuard(config?: Config): MiddlewareHandler {
++  const allowedNcc = new Set(config ? nccOrigins(config) : []);
++  return async (c, next) => {
++    if (!["GET", "HEAD", "OPTIONS"].includes(c.req.method)) {
++      if (/^Nostr\s+/i.test(c.req.header("Authorization") ?? "")) return next();
++      const origin = c.req.header("Origin");
++      let sameHost = false;
++      try {
++        const parsed = origin ? new URL(origin) : undefined;
++        sameHost = !!parsed && ["http:", "https:"].includes(parsed.protocol) &&
++          parsed.host === new URL(c.req.url).host;
++        if (parsed?.protocol === "ncc:") {
++          sameHost = allowedNcc.has(`${parsed.protocol}//${parsed.host}`);
++        }
++      } catch { /* Invalid origins are rejected below. */ }
++      const fetchSite = c.req.header("Sec-Fetch-Site");
++      if ((fetchSite && fetchSite !== "same-origin" && fetchSite !== "none") || (origin && !sameHost)) {
++        await c.req.raw.body?.cancel();
++        return c.json({ error: "Cross-origin admin mutation rejected" }, 403);
++      }
+     }
+-  }
+-  await next();
+-};
++    await next();
++  };
++}
+diff --git a/src/admin/server/middleware/nip98.ts b/src/admin/server/middleware/nip98.ts
+new file mode 100644
+index 0000000..664512a
+--- /dev/null
++++ b/src/admin/server/middleware/nip98.ts
+@@ -0,0 +1,184 @@
++/**
++ * NIP-98 HTTP auth for the admin API.
++ *
++ * The browser signs a kind 27235 event per request and sends it as
++ * `Authorization: Nostr <base64(event)>`. The event binds the request method,
++ * URL (including the ncc:// origin when the page is opened in NCC Browser) and,
++ * for bodies, a SHA-256 of the payload. A valid signature from an admin key is
++ * the authorization; no cookie or Basic password is involved.
++ */
++
++import type { Context } from "@hono/hono";
++import type { NostrEvent } from "nostr-tools";
++import { validateEvent, verifyEvent } from "nostr-tools/pure";
++import { decodeBase64 } from "@std/encoding/base64";
++import { decodeBase64Url } from "@std/encoding/base64url";
++import { encodeHex } from "@std/encoding/hex";
++
++const KIND_HTTP_AUTH = 27235;
++const DEFAULT_MAX_SKEW_SECONDS = 60;
++const DEFAULT_REPLAY_TTL_SECONDS = 120;
++const DEFAULT_MAX_REPLAY_ENTRIES = 10_000;
++
++/** event id -> unix seconds after which it can be forgotten */
++const seenEvents = new Map<string, number>();
++
++export interface Nip98Options {
++  /** Public keys (lowercase hex) allowed to authenticate. */
++  admins: Set<string>;
++  /** Extra origins accepted in the `u` tag, besides the request origin. */
++  allowedOrigins: Iterable<string>;
++  now?: () => number;
++  maxSkewSeconds?: number;
++  replayTtlSeconds?: number;
++  maxReplayEntries?: number;
++}
++
++export type Nip98Result =
++  | { ok: true; event: NostrEvent }
++  | { ok: false; status: 400 | 401 | 403; message: string };
++
++/**
++ * The origin this request was addressed to, honouring the reverse proxy's
++ * scheme header. Behind Caddy the backend connection is plain HTTP but the
++ * public address is HTTPS, and the Host header is the public one.
++ */
++export function requestOrigin(request: Request): string {
++  const url = new URL(request.url);
++  const forwarded = request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim().toLowerCase();
++  const protocol = forwarded === "https" || forwarded === "http" ? forwarded : url.protocol.replace(/:$/, "");
++  return `${protocol}://${url.host}`;
++}
++
++function headerEvent(raw: string): NostrEvent | null {
++  let decoded: string;
++  try {
++    decoded = new TextDecoder().decode(decodeBase64(raw));
++  } catch {
++    try {
++      decoded = new TextDecoder().decode(decodeBase64Url(raw));
++    } catch {
++      return null;
++    }
++  }
++  try {
++    const parsed: unknown = JSON.parse(decoded);
++    if (!validateEvent(parsed)) return null;
++    const event = parsed as NostrEvent;
++    if (typeof event.id !== "string" || typeof event.sig !== "string") return null;
++    return event;
++  } catch {
++    return null;
++  }
++}
++
++function tagValues(event: NostrEvent, name: string): string[] {
++  return event.tags.filter((tag) => tag[0] === name && typeof tag[1] === "string").map((tag) => tag[1]);
++}
++
++function pruneReplay(now: number, maxEntries: number): void {
++  for (const [id, expiresAt] of seenEvents) {
++    if (expiresAt <= now) seenEvents.delete(id);
++    else break;
++  }
++  while (seenEvents.size >= maxEntries) {
++    const oldest = seenEvents.keys().next().value;
++    if (typeof oldest !== "string") break;
++    seenEvents.delete(oldest);
++  }
++}
++
++async function bodyInfo(ctx: Context): Promise<{ hash: string; length: number } | null> {
++  try {
++    const bytes = new Uint8Array(await ctx.req.raw.clone().arrayBuffer());
++    const digest = await crypto.subtle.digest("SHA-256", bytes);
++    return { hash: encodeHex(new Uint8Array(digest)), length: bytes.byteLength };
++  } catch {
++    return null;
++  }
++}
++
++/** Verify a NIP-98 Authorization header on an admin request. */
++export async function verifyNip98(ctx: Context, options: Nip98Options): Promise<Nip98Result> {
++  const header = ctx.req.header("Authorization")?.trim() ?? "";
++  if (!/^Nostr\s+/i.test(header)) {
++    return { ok: false, status: 401, message: "Missing Nostr authorization" };
++  }
++
++  const event = headerEvent(header.replace(/^Nostr\s+/i, ""));
++  if (!event) return { ok: false, status: 400, message: "Invalid Nostr authorization event" };
++  if (!verifyEvent(event)) return { ok: false, status: 401, message: "Invalid Nostr signature" };
++  if (event.kind !== KIND_HTTP_AUTH) {
++    return { ok: false, status: 401, message: "Authorization event must be kind 27235" };
++  }
++  if (event.content !== "") {
++    return { ok: false, status: 401, message: "Authorization event content must be empty" };
++  }
++
++  const now = options.now?.() ?? Math.floor(Date.now() / 1000);
++  const maxSkew = options.maxSkewSeconds ?? DEFAULT_MAX_SKEW_SECONDS;
++  if (!Number.isSafeInteger(event.created_at) || Math.abs(now - event.created_at) > maxSkew) {
++    return { ok: false, status: 401, message: "Authorization event is outside the allowed time window" };
++  }
++
++  const method = tagValues(event, "method")[0]?.toUpperCase();
++  if (!method || method !== ctx.req.method.toUpperCase()) {
++    return { ok: false, status: 401, message: 'Authorization event "method" tag does not match the request' };
++  }
++
++  const rawUrl = tagValues(event, "u")[0];
++  if (!rawUrl) return { ok: false, status: 401, message: 'Authorization event is missing the "u" tag' };
++
++  let signedUrl: URL;
++  try {
++    signedUrl = new URL(rawUrl);
++  } catch {
++    return { ok: false, status: 401, message: 'Authorization event "u" tag is not an absolute URL' };
++  }
++  if (!["http:", "https:", "ncc:"].includes(signedUrl.protocol)) {
++    return { ok: false, status: 401, message: 'Authorization event "u" tag uses an unsupported scheme' };
++  }
++
++  const requestUrl = new URL(ctx.req.url);
++  if (`${signedUrl.pathname}${signedUrl.search}` !== `${requestUrl.pathname}${requestUrl.search}`) {
++    return { ok: false, status: 401, message: 'Authorization event "u" tag does not match the request path' };
++  }
++
++  const signedOrigin = `${signedUrl.protocol}//${signedUrl.host}`;
++  const origins = new Set(options.allowedOrigins);
++  origins.add(requestOrigin(ctx.req.raw));
++  if (!origins.has(signedOrigin)) {
++    return { ok: false, status: 401, message: 'Authorization event "u" tag origin is not allowed' };
++  }
++
++  // A payload tag is required only when the request actually carries bytes.
++  // POST/DELETE actions such as rules/reload and report dismissal have none.
++  const body = await bodyInfo(ctx);
++  if (!body) return { ok: false, status: 400, message: "Could not read the request body" };
++  const signedPayload = tagValues(event, "payload")[0];
++  if (body.length > 0 && !signedPayload) {
++    return { ok: false, status: 401, message: 'Authorization event is missing the "payload" tag' };
++  }
++  if (signedPayload && signedPayload.toLowerCase() !== body.hash) {
++    return { ok: false, status: 401, message: 'Authorization event "payload" tag does not match the body' };
++  }
++
++  if (!options.admins.has(event.pubkey.toLowerCase())) {
++    return { ok: false, status: 403, message: "This key is not an admin for this server" };
++  }
++
++  const replayTtl = options.replayTtlSeconds ?? DEFAULT_REPLAY_TTL_SECONDS;
++  const maxEntries = options.maxReplayEntries ?? DEFAULT_MAX_REPLAY_ENTRIES;
++  pruneReplay(now, maxEntries);
++  if (seenEvents.has(event.id)) {
++    return { ok: false, status: 401, message: "Authorization event has already been used" };
++  }
++  seenEvents.set(event.id, now + replayTtl);
++
++  return { ok: true, event };
++}
++
++/** Test helper: forget replay state between unit tests. */
++export function resetNip98ReplayCache(): void {
++  seenEvents.clear();
++}
+diff --git a/src/config/schema.ts b/src/config/schema.ts
+index 20c57bf..2684925 100644
+--- a/src/config/schema.ts
++++ b/src/config/schema.ts
+@@ -1,4 +1,5 @@
+ import { z } from "zod";
++import { nip19 } from "nostr-tools";
+ import { StorageRuleSchema } from "../policy/rule-schema.ts";
+ import { parseCidr } from "../policy/cidr.ts";
+ 
+@@ -504,12 +505,32 @@ const NetworkSchema = z.object({
+     ),
+ });
+ 
++/** 64-character hex pubkey or a bech32 npub. */
++export const PUBKEY_OR_NPUB_RE = /^(?:[0-9a-f]{64}|npub1[02-9ac-hj-np-z]{20,})$/i;
++
++const OriginSchema = z.string().refine((value) => {
++  try {
++    const url = new URL(value);
++    if (!["http:", "https:", "ncc:"].includes(url.protocol)) return false;
++    return value === `${url.protocol}//${url.host}`;
++  } catch {
++    return false;
++  }
++}, "must be an http(s):// or ncc:// origin without a path");
++
+ const DashboardSchema = z.object({
+   enabled: z
+     .boolean()
+     .default(false)
+     .describe(
+-      "Enable the admin console at /admin and the management API at /admin/api. Protected by HTTP Basic Auth.",
++      "Enable the admin console at /admin and the management API at /admin/api.",
++    ),
++  auth: z
++    .array(z.enum(["basic", "nip98"]))
++    .default(["basic"])
++    .transform((methods) => [...new Set(methods)])
++    .describe(
++      'Accepted admin authentication methods. "basic" is HTTP Basic Auth; "nip98" accepts a kind 27235 Nostr event signed by an admin key. When both are listed either works.',
+     ),
+   username: z.string().default("admin").describe(
+     "HTTP Basic Auth username for the admin dashboard.",
+@@ -518,8 +539,49 @@ const DashboardSchema = z.object({
+     .string()
+     .default("")
+     .describe(
+-      "HTTP Basic Auth password. If blank, a random password is generated on startup and logged to stdout.",
++      "HTTP Basic Auth password. If blank and basic auth is enabled, a random password is generated on startup and logged to stdout.",
+     ),
++  admins: z
++    .array(z.string().regex(PUBKEY_OR_NPUB_RE, "must be a 64-character hex pubkey or npub"))
++    .default([])
++    .describe(
++      "Nostr public keys allowed to sign in with NIP-98. Accepts hex or npub. The NCC bundle supplies the node admin list through adminsFile instead.",
++    ),
++  adminsFile: z
++    .string()
++    .default("")
++    .describe(
++      'Optional JSON file with additional admin keys: either ["npub1…", …] or {"admins": […]}. Re-read when its mtime changes, so an external admin list (for example the NCC node admin list) can update without a restart.',
++    ),
++  origins: z
++    .array(OriginSchema)
++    .default([])
++    .describe(
++      'Extra origins accepted in a NIP-98 "u" tag, besides the request origin and any ncc:// origin. Useful when a reverse proxy changes the Host header.',
++    ),
++});
++
++const NccSchema = z.object({
++  npub: z
++    .string()
++    .refine((value) => value === "" || PUBKEY_OR_NPUB_RE.test(value), "must be empty, a 64-character hex pubkey, or an npub")
++    .transform((value) => {
++      const lower = value.toLowerCase();
++      // NCC Browser opens the host form with an npub. Accept the operator's
++      // hex key from the bundle but normalize it so generated ncc:// URLs
++      // and signed-URL origin checks line up.
++      if (/^[0-9a-f]{64}$/.test(lower)) return nip19.npubEncode(lower);
++      return lower;
++    })
++    .default("")
++    .describe(
++      "NCC identity (npub or hex) this Blossom service is published under. When set, blob descriptor URLs use ncc://<npub>.<service>/… instead of https://… so NCC Browser can fetch them through its protocol handler.",
++    ),
++  service: z
++    .string()
++    .regex(/^[A-Za-z0-9][A-Za-z0-9._~-]{0,127}$/, "must be a valid NCC service id")
++    .default("blossom")
++    .describe("NCC service id used in ncc:// blob URLs. Defaults to blossom."),
+ });
+ 
+ const PruneSchema = z.object({
+@@ -635,6 +697,9 @@ export const ConfigSchema = z
+     dashboard: DashboardSchema.optional()
+       .transform((v) => v ?? DashboardSchema.parse({}))
+       .describe("Admin dashboard and API settings."),
++    ncc: NccSchema.optional()
++      .transform((v) => v ?? NccSchema.parse({}))
++      .describe("Optional ncc:// addressing for blob descriptor URLs."),
+     report: ReportSchema.optional()
+       .transform((v) => v ?? ReportSchema.parse({}))
+       .describe("Blob report endpoint settings (BUD-09)."),
+@@ -651,6 +716,8 @@ export const ConfigSchema = z
+   });
+ 
+ export type Config = z.infer<typeof ConfigSchema>;
++export type DashboardConfig = z.infer<typeof DashboardSchema>;
++export type NccConfig = z.infer<typeof NccSchema>;
+ export type NetworkConfig = z.infer<typeof NetworkSchema>;
+ export type ReportConfig = z.infer<typeof ReportSchema>;
+ export type ImageOptimizeConfig = z.infer<typeof ImageOptimizeSchema>;
+diff --git a/src/routes/list.ts b/src/routes/list.ts
+index 866d331..240efdd 100644
+--- a/src/routes/list.ts
++++ b/src/routes/list.ts
+@@ -143,7 +143,7 @@ export function buildListRouter(
+       type,
+     });
+ 
+-    const baseUrl = getBaseUrl(ctx.req.raw, config.publicDomain);
++    const baseUrl = getBaseUrl(ctx.req.raw, config.publicDomain, config.ncc);
+     const descriptors: BlobDescriptor[] = await Promise.all(
+       blobs.map(async (b) => {
+         const url = getBlobUrl(b.sha256, b.type, baseUrl);
+diff --git a/src/routes/media.ts b/src/routes/media.ts
+index 218d1aa..80331d8 100644
+--- a/src/routes/media.ts
++++ b/src/routes/media.ts
+@@ -557,7 +557,7 @@ export function buildMediaRouter(
+           ) {
+             await insertBlob(db, existing, auth.pubkey);
+           }
+-          const baseUrl = getBaseUrl(ctx.req.raw, config.publicDomain);
++          const baseUrl = getBaseUrl(ctx.req.raw, config.publicDomain, config.ncc);
+           const url = getBlobUrl(existing.sha256, existing.type, baseUrl);
+           const type = existing.type ?? "application/octet-stream";
+           const thumbnailTag = await getThumbnailTag(
+@@ -655,7 +655,7 @@ export function buildMediaRouter(
+           if (auth && !(await isOwner(db, optimizedHash, auth.pubkey))) {
+             await insertBlob(db, existing, auth.pubkey);
+           }
+-          const baseUrl = getBaseUrl(ctx.req.raw, config.publicDomain);
++          const baseUrl = getBaseUrl(ctx.req.raw, config.publicDomain, config.ncc);
+           let thumbnailTag = await getThumbnailTag(
+             db,
+             existing.sha256,
+@@ -743,7 +743,7 @@ export function buildMediaRouter(
+       await insertBlob(db, blobRecord, auth?.pubkey ?? "anonymous");
+       await insertMediaDerivative(db, originalHash, optimizedHash);
+ 
+-      const baseUrl = getBaseUrl(ctx.req.raw, config.publicDomain);
++      const baseUrl = getBaseUrl(ctx.req.raw, config.publicDomain, config.ncc);
+       let thumbnailTag: Nip94Tag | null = null;
+       if (preparedThumbnail) {
+         const thumbnailToStore = preparedThumbnail;
+diff --git a/src/routes/mirror.ts b/src/routes/mirror.ts
+index 0599d56..4b1902f 100644
+--- a/src/routes/mirror.ts
++++ b/src/routes/mirror.ts
+@@ -590,7 +590,7 @@ export function buildMirrorRouter(
+       if (auth && !(await isOwner(db, hash, auth.pubkey))) {
+         await insertBlob(db, existing, auth.pubkey);
+       }
+-      const baseUrl = getBaseUrl(ctx.req.raw, config.publicDomain);
++      const baseUrl = getBaseUrl(ctx.req.raw, config.publicDomain, config.ncc);
+       const url = getBlobUrl(existing.sha256, existing.type, baseUrl);
+       const type = existing.type ?? "application/octet-stream";
+       return ctx.json(
+@@ -644,7 +644,7 @@ export function buildMirrorRouter(
+       debugPrefix,
+       `mirror complete — ${hash} (${size} bytes, ${blobRecord.type ?? "application/octet-stream"})`,
+     );
+-    const baseUrl = getBaseUrl(ctx.req.raw, config.publicDomain);
++    const baseUrl = getBaseUrl(ctx.req.raw, config.publicDomain, config.ncc);
+     const url = getBlobUrl(hash, blobRecord.type, baseUrl);
+     const type = blobRecord.type ?? "application/octet-stream";
+     return ctx.json(
+diff --git a/src/routes/upload.ts b/src/routes/upload.ts
+index 015756e..8fd62bc 100644
+--- a/src/routes/upload.ts
++++ b/src/routes/upload.ts
+@@ -312,7 +312,7 @@ export function buildUploadRouter(
+         if (auth && !(await isOwner(db, xSha256, auth.pubkey))) {
+           await insertBlob(db, existing, auth.pubkey);
+         }
+-        const baseUrl = getBaseUrl(ctx.req.raw, config.publicDomain);
++        const baseUrl = getBaseUrl(ctx.req.raw, config.publicDomain, config.ncc);
+         const url = getBlobUrl(existing.sha256, existing.type, baseUrl);
+         const type = existing.type ?? "application/octet-stream";
+         return ctx.json(
+@@ -482,7 +482,7 @@ export function buildUploadRouter(
+       debugPrefix,
+       `upload complete — ${hash} (${size} bytes, ${blobRecord.type ?? "application/octet-stream"})`,
+     );
+-    const baseUrl = getBaseUrl(ctx.req.raw, config.publicDomain);
++    const baseUrl = getBaseUrl(ctx.req.raw, config.publicDomain, config.ncc);
+     const url = getBlobUrl(hash, blobRecord.type, baseUrl);
+     const type = blobRecord.type ?? "application/octet-stream";
+     return ctx.json(
+diff --git a/src/utils/url.ts b/src/utils/url.ts
+index 5f53c0a..e3cd642 100644
+--- a/src/utils/url.ts
++++ b/src/utils/url.ts
+@@ -68,8 +68,22 @@ function getProtocol(request: Request): string {
+   return new URL(request.url).protocol;
+ }
+ 
+-/** Derive the base URL for blob descriptors. */
+-export function getBaseUrl(request: Request, publicDomain: string): string {
++/**
++ * Derive the base URL for blob descriptors.
++ *
++ * When NCC addressing is configured, return the browser-loadable internal
++ * form `ncc://<npub>.<service>` so descriptors fetched by NCC Browser stay
++ * on the ncc:// origin. Otherwise use the public domain or request Host.
++ */
++export function getBaseUrl(
++  request: Request,
++  publicDomain: string,
++  ncc?: { npub: string; service: string },
++): string {
++  if (ncc?.npub) {
++    const service = ncc.service || "blossom";
++    return `ncc://${ncc.npub}.${service}`;
++  }
+   const protocol = getProtocol(request);
+   if (publicDomain) {
+     // publicDomain is a bare hostname (e.g. "cdn.example.com").
+diff --git a/tests/unit/admin-nip98.test.ts b/tests/unit/admin-nip98.test.ts
+new file mode 100644
+index 0000000..886886f
+--- /dev/null
++++ b/tests/unit/admin-nip98.test.ts
+@@ -0,0 +1,214 @@
++import { assertEquals } from "@std/assert";
++import { Hono } from "@hono/hono";
++import { finalizeEvent, generateSecretKey, getPublicKey } from "nostr-tools/pure";
++import { nip19 } from "nostr-tools";
++import type { NostrEvent } from "nostr-tools";
++import { ConfigSchema } from "../../src/config/schema.ts";
++import { adminAuth } from "../../src/admin/server/middleware/auth.ts";
++import { resetNip98ReplayCache } from "../../src/admin/server/middleware/nip98.ts";
++import { clientIpMiddleware } from "../../src/middleware/client-ip.ts";
++
++const encoder = new TextEncoder();
++
++async function sha256Hex(value: string): Promise<string> {
++  const digest = await crypto.subtle.digest("SHA-256", encoder.encode(value));
++  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
++}
++
++function sign(
++  secretKey: Uint8Array,
++  { u, method, payload, createdAt }: {
++    u: string;
++    method: string;
++    payload?: string;
++    createdAt?: number;
++  },
++): NostrEvent {
++  const tags: string[][] = [["u", u], ["method", method]];
++  if (payload !== undefined) tags.push(["payload", payload]);
++  return finalizeEvent({
++    kind: 27235,
++    created_at: createdAt ?? Math.floor(Date.now() / 1000),
++    tags,
++    content: "",
++  }, secretKey);
++}
++
++function authorization(event: NostrEvent): string {
++  return `Nostr ${btoa(JSON.stringify(event))}`;
++}
++
++function setup(
++  overrides: Record<string, unknown> = {},
++  ncc: Record<string, unknown> = {},
++) {
++  const secretKey = generateSecretKey();
++  const pubkey = getPublicKey(secretKey);
++  const config = ConfigSchema.parse({
++    dashboard: { enabled: true, auth: ["nip98"], ...overrides },
++    ncc,
++  });
++  const app = new Hono();
++  app.use("*", clientIpMiddleware({ trustedProxies: [], clientIpHeader: "x-forwarded-for" }));
++  app.use("/admin/*", adminAuth(config));
++  app.all("*", (c) => c.text("ok"));
++
++  const request = (path: string, method = "GET", event?: NostrEvent, body?: string) => {
++    const headers = new Headers();
++    if (event) headers.set("Authorization", authorization(event));
++    if (body !== undefined) headers.set("Content-Type", "application/json");
++    return app.fetch(new Request(`http://localhost${path}`, { method, headers, body }));
++  };
++
++  return { request, secretKey, pubkey, config };
++}
++
++Deno.test("NIP-98: a signature from an admin key authorizes the request", async () => {
++  resetNip98ReplayCache();
++  const key = generateSecretKey();
++  const pubkey = getPublicKey(key);
++  const { request } = setup({ admins: [pubkey] });
++  const event = sign(key, { u: "http://localhost/admin/api/session", method: "GET" });
++  const response = await request("/admin/api/session", "GET", event);
++  assertEquals(response.status, 200);
++});
++
++Deno.test("NIP-98: a valid signature from a non-admin key is forbidden", async () => {
++  resetNip98ReplayCache();
++  const { request, secretKey } = setup();
++  const event = sign(secretKey, { u: "http://localhost/admin/api/session", method: "GET" });
++  const response = await request("/admin/api/session", "GET", event);
++  assertEquals(response.status, 403);
++});
++
++Deno.test("NIP-98: method, path, origin and time window are bound to the signature", async () => {
++  resetNip98ReplayCache();
++  const key = generateSecretKey();
++  const pubkey = getPublicKey(key);
++  const { request } = setup({ admins: [pubkey] });
++
++  const wrongMethod = sign(key, { u: "http://localhost/admin/api/session", method: "POST" });
++  assertEquals((await request("/admin/api/session", "GET", wrongMethod)).status, 401);
++
++  const wrongPath = sign(key, { u: "http://localhost/admin/api/other", method: "GET" });
++  assertEquals((await request("/admin/api/session", "GET", wrongPath)).status, 401);
++
++  const wrongOrigin = sign(key, { u: "https://evil.example/admin/api/session", method: "GET" });
++  assertEquals((await request("/admin/api/session", "GET", wrongOrigin)).status, 401);
++
++  const stale = sign(key, {
++    u: "http://localhost/admin/api/Nonexistent",
++    method: "GET",
++    createdAt: Math.floor(Date.now() / 1000) - 120,
++  });
++  assertEquals((await request("/admin/api/Nonexistent", "GET", stale)).status, 401);
++});
++
++Deno.test("NIP-98: body payload must match and a body requires a payload tag", async () => {
++  resetNip98ReplayCache();
++  const key = generateSecretKey();
++  const pubkey = getPublicKey(key);
++  const { request } = setup({ admins: [pubkey] });
++  const body = JSON.stringify({ action: "test" });
++
++  const good = sign(key, {
++    u: "http://localhost/admin/api/content",
++    method: "POST",
++    payload: await sha256Hex(body),
++  });
++  assertEquals((await request("/admin/api/content", "POST", good, body)).status, 200);
++
++  // Public actions such as rules/reload POST with no body and need no payload tag.
++  const emptyPost = sign(key, { u: "http://localhost/admin/api/rules/reload", method: "POST" });
++  assertEquals((await request("/admin/api/rules/reload", "POST", emptyPost)).status, 200);
++
++  const missing = sign(key, { u: "http://localhost/admin/api/content", method: "POST" });
++  assertEquals((await request("/admin/api/content", "POST", missing, body)).status, 401);
++
++  const wrong = sign(key, {
++    u: "http://localhost/admin/api/content",
++    method: "POST",
++    payload: await sha256Hex("something else"),
++  });
++  assertEquals((await request("/admin/api/content", "POST", wrong, body)).status, 401);
++});
++
++Deno.test("NIP-98: a signed event cannot be replayed", async () => {
++  resetNip98ReplayCache();
++  const key = generateSecretKey();
++  const pubkey = getPublicKey(key);
++  const { request } = setup({ admins: [pubkey] });
++  const event = sign(key, { u: "http://localhost/admin/api/session", method: "GET" });
++  assertEquals((await request("/admin/api/session", "GET", event)).status, 200);
++  assertEquals((await request("/admin/api/session", "GET", event)).status, 401);
++});
++
++Deno.test("NIP-98: ncc:// origins are accepted in npub and hex form", async () => {
++  resetNip98ReplayCache();
++  const key = generateSecretKey();
++  const pubkey = getPublicKey(key);
++  const npub = nip19.npubEncode(pubkey);
++  // The bundle passes the operator key as hex; the schema normalizes it to
++  // npub but the origin check must still accept a client that used hex.
++  const { request } = setup(
++    { admins: [pubkey] },
++    { npub: pubkey, service: "blossom" },
++  );
++  const viaNpub = sign(key, { u: `ncc://${npub}.blossom/admin/api/session`, method: "GET" });
++  assertEquals((await request("/admin/api/session", "GET", viaNpub)).status, 200);
++  const viaHex = sign(key, { u: `ncc://${pubkey}.blossom/admin/api/session`, method: "GET" });
++  assertEquals((await request("/admin/api/session", "GET", viaHex)).status, 200);
++});
++
++Deno.test("NIP-98: adminsFile adds keys without a config edit", async () => {
++  resetNip98ReplayCache();
++  const key = generateSecretKey();
++  const pubkey = getPublicKey(key);
++  const dir = await Deno.makeTempDir();
++  const file = `${dir}/admins.json`;
++  try {
++    await Deno.writeTextFile(file, JSON.stringify({ admins: [nip19.npubEncode(pubkey)] }));
++    const { request } = setup({ adminsFile: file });
++    const event = sign(key, { u: "http://localhost/admin/api/session", method: "GET" });
++    assertEquals((await request("/admin/api/session", "GET", event)).status, 200);
++  } finally {
++    await Deno.remove(dir, { recursive: true });
++  }
++});
++
++Deno.test("Basic auth still works when both methods are enabled, and is rejected when not", async () => {
++  resetNip98ReplayCache();
++  const both = ConfigSchema.parse({
++    dashboard: { enabled: true, auth: ["basic", "nip98"], username: "admin", password: "secret" },
++  });
++  const app = new Hono();
++  app.use("*", clientIpMiddleware({ trustedProxies: [], clientIpHeader: "x-forwarded-for" }));
++  app.use("/admin/*", adminAuth(both));
++  app.all("*", (c) => c.text("ok"));
++  const basic = await app.fetch(
++    new Request("http://localhost/admin/api/session", {
++      headers: { Authorization: `Basic ${btoa("admin:secret")}` },
++    }),
++  );
++  assertEquals(basic.status, 200);
++  const wrong = await app.fetch(
++    new Request("http://localhost/admin/api/session", {
++      headers: { Authorization: `Basic ${btoa("admin:wrong")}` },
++    }),
++  );
++  assertEquals(wrong.status, 401);
++
++  const nipOnly = ConfigSchema.parse({
++    dashboard: { enabled: true, auth: ["nip98"], username: "admin", password: "secret" },
++  });
++  const nipApp = new Hono();
++  nipApp.use("*", clientIpMiddleware({ trustedProxies: [], clientIpHeader: "x-forwarded-for" }));
++  nipApp.use("/admin/*", adminAuth(nipOnly));
++  nipApp.all("*", (c) => c.text("ok"));
++  const rejected = await nipApp.fetch(
++    new Request("http://localhost/admin/api/session", {
++      headers: { Authorization: `Basic ${btoa("admin:secret")}` },
++    }),
++  );
++  assertEquals(rejected.status, 401);
++});
+diff --git a/tests/unit/config.test.ts b/tests/unit/config.test.ts
+index 1761a24..ea2a269 100644
+--- a/tests/unit/config.test.ts
++++ b/tests/unit/config.test.ts
+@@ -1,4 +1,5 @@
+-import { assertEquals, assertRejects } from "@std/assert";
++import { assertEquals, assertRejects, assertThrows } from "@std/assert";
++import { nip19 } from "nostr-tools";
+ import { join } from "@std/path";
+ import { loadConfig, loadConfigStrict, MissingConfigError } from "../../src/config/loader.ts";
+ import { ConfigSchema, StorageRuleSchema } from "../../src/config/schema.ts";
+@@ -241,3 +242,46 @@ Deno.test("ConfigSchema: nip05Domains accepts IDN domains and normalizes to the
+ 
+   assertEquals(config.storage.rules[0].nip05Domains, ["xn--bcher-kva.example", "xn--bcher-kva.example", "example.org"]);
+ });
++
++Deno.test("ConfigSchema: dashboard defaults to Basic Auth and empty NIP-98 state", () => {
++  const config = ConfigSchema.parse({ dashboard: { enabled: true } });
++  assertEquals(config.dashboard.auth, ["basic"]);
++  assertEquals(config.dashboard.admins, []);
++  assertEquals(config.dashboard.adminsFile, "");
++  assertEquals(config.dashboard.origins, []);
++  assertEquals(config.ncc, { npub: "", service: "blossom" });
++});
++
++Deno.test("ConfigSchema: dashboard.auth dedupes methods and accepts hex or npub admins", () => {
++  const npub = "npub1jm9hmal09kwgvy22fgsem3f6csrde6h398vw5ur8jp9hym4nn85q3kwygn";
++  const config = ConfigSchema.parse({
++    dashboard: {
++      enabled: true,
++      auth: ["basic", "nip98", "basic"],
++      admins: [npub, "A".repeat(64)],
++      origins: ["https://blossom.example.com", "ncc://npub1jm9hmal09kwgvy22fgsem3f6csrde6h398vw5ur8jp9hym4nn85q3kwygn.blossom"],
++    },
++  });
++  assertEquals(config.dashboard.auth, ["basic", "nip98"]);
++  assertEquals(config.dashboard.admins[1], "A".repeat(64));
++  assertEquals(config.dashboard.origins.length, 2);
++
++  assertThrows(() => ConfigSchema.parse({ dashboard: { enabled: true, admins: ["not-a-key"] } }));
++  assertThrows(() => ConfigSchema.parse({ dashboard: { enabled: true, origins: ["https://example.com/path"] } }));
++});
++
++Deno.test("ConfigSchema: ncc addressing requires an identity and validates the service id", () => {
++  const npub = "npub1jm9hmal09kwgvy22fgsem3f6csrde6h398vw5ur8jp9hym4nn85q3kwygn";
++  const config = ConfigSchema.parse({ ncc: { npub: npub.toUpperCase(), service: "blossom" } });
++  assertEquals(config.ncc.npub, npub);
++  assertEquals(config.ncc.service, "blossom");
++
++  // Hex operator keys from the NCC bundle normalize to the npub host form.
++  const hex = "e".repeat(64);
++  const fromHex = ConfigSchema.parse({ ncc: { npub: hex, service: "blossom" } });
++  assertEquals(fromHex.ncc.npub.startsWith("npub1"), true);
++  assertEquals(fromHex.ncc.npub, nip19.npubEncode(hex));
++
++  assertThrows(() => ConfigSchema.parse({ ncc: { npub: "nsec1nope" } }));
++  assertThrows(() => ConfigSchema.parse({ ncc: { service: "has space" } }));
++});
+diff --git a/tests/unit/url.test.ts b/tests/unit/url.test.ts
+index 0e4c1be..6dcb1ba 100644
+--- a/tests/unit/url.test.ts
++++ b/tests/unit/url.test.ts
+@@ -176,3 +176,24 @@ for (const [name, pathname] of NON_CANDIDATE_PATHS) {
+     assertEquals(isStaticCandidate(pathname), false);
+   });
+ }
++
++Deno.test("getBaseUrl: configured NCC identity overrides publicDomain and Host", () => {
++  const req = new Request("http://internal.svc:3000/", {
++    headers: { "x-forwarded-proto": "https" },
++  });
++  assertEquals(
++    getBaseUrl(req, "cdn.example.com", {
++      npub: "npub1jm9hmal09kwgvy22fgsem3f6csrde6h398vw5ur8jp9hym4nn85q3kwygn",
++      service: "blossom",
++    }),
++    "ncc://npub1jm9hmal09kwgvy22fgsem3f6csrde6h398vw5ur8jp9hym4nn85q3kwygn.blossom",
++  );
++});
++
++Deno.test("getBaseUrl: empty NCC identity keeps HTTP(S) descriptor URLs", () => {
++  const req = new Request("http://localhost:3000/");
++  assertEquals(
++    getBaseUrl(req, "cdn.example.com", { npub: "", service: "blossom" }),
++    "http://cdn.example.com",
++  );
++});

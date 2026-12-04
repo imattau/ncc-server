@@ -115,7 +115,9 @@ made remote sign-in fail whenever approval took longer. The nonce keeps two
 requests from the same second distinct, because identical NIP-98 events would
 otherwise collide with the replay cache. The sidecar then requires the signer
 to be on the admin list. The operator key is protected from removal, and the
-last admin cannot be removed.
+last admin cannot be removed. The same list is mirrored to the bundled
+Blossom console's NIP-98 sign-in by the node-agent; see
+[Blossom](blossom.md#admin-dashboard).
 
 URL matching accepts the request `Host`, `X-Forwarded-Host`, and the
 canonical `NCC_PANEL_PUBLIC_ORIGIN` that Compose passes to the sidecar. It

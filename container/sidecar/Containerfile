@@ -117,6 +117,8 @@ COPY --from=build /src/ncc-06/ncc-sidecar/ /app/
 # It uses the same image with a different command and never runs in the
 # sidecar process itself.
 COPY container/sidecar/node-agent.mjs /app/node-agent.mjs
+# Mirrors the sidecar admin list to the file Blossom uses for NIP-98 sign-in.
+COPY container/sidecar/admin-list-sync.mjs /app/admin-list-sync.mjs
 # Shared with the admin panel patch: validates and renders optional public
 # HTTPS front doors. The sidecar imports it from /app for domain validation.
 COPY container/sidecar/caddy-sites.mjs /app/caddy-sites.mjs
