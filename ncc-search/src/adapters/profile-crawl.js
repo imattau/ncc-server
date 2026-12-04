@@ -7,6 +7,7 @@
 import { discoverProfiles, resolveProfile } from './profile.js';
 import { resolveNip05 } from './nsite.js';
 import { takeSeenRelays } from '../relayTracking.js';
+import { contentMeta } from '../eventMeta.js';
 
 const NIP05_RECHECK_MS = 6 * 60 * 60_000;
 
@@ -32,7 +33,7 @@ export function startProfileCrawler(config, store, pool) {
     const resolved = resolveProfile(event);
     if (!resolved) return;
     const existing = store.getService(resolved.pubkey, resolved.itemId);
-    store.upsertContent(resolved, existing?.nip05 ?? null, takeSeenRelays(pool, event.id));
+    store.upsertContent(resolved, existing?.nip05 ?? null, takeSeenRelays(pool, event.id), contentMeta(event));
     scheduleNip05(resolved.pubkey, 0);
   }
 

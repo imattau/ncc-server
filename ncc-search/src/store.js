@@ -30,6 +30,10 @@ export const KIND_PROFILE = 'profile';
 export const KIND_NPACK = 'npack';
 export const KIND_APP = 'app';
 export const KIND_COMMUNITY = 'community';
+export const KIND_WIKI = 'wiki';
+export const KIND_LISTING = 'listing';
+export const KIND_REPO = 'repo';
+export const KIND_BOOKMARK = 'bookmark';
 
 /**
  * How long a writer waits for another connection's transaction to commit
@@ -160,6 +164,11 @@ export function openStore(dbPath, opts = {}) {
       -- stored as a JSON array string so the UI can label the app's targets.
       -- Null for every other kind.
       platforms TEXT,
+      -- Adapter-specific structured fields that are not worth a column each
+      -- (listing price/currency, repo clone URLs, snippet language), stored
+      -- as a bounded JSON object string. Kept out of FTS: the searchable
+      -- text is still title/description/body.
+      metadata TEXT,
       -- nsite/article/image/video/event/live-stream only (see
       -- relayTracking.js): which
       -- relay(s), by URL, actually delivered the event this row was built
@@ -172,6 +181,14 @@ export function openStore(dbPath, opts = {}) {
       -- traversal via resolver.js), not a single raw event this process
       -- holds onto, so there's no one event id to look up a relay set for.
       seen_relays TEXT,
+      -- Where this row came from, for NIP-09 deletion: source_event_id for
+      -- regular events and source_address (kind:pubkey:d) for addressable
+      -- and replaceable ones. Null for NCC services (their lifecycle is the
+      -- NCC-02 anchor/revocation contract, not NIP-09).
+      source_event_id TEXT,
+      source_address TEXT,
+      -- NIP-40 expiration (unix seconds), when the event declared one.
+      expires_at INTEGER,
       PRIMARY KEY (pubkey, item_id)
     );
 
@@ -182,6 +199,18 @@ export function openStore(dbPath, opts = {}) {
       description,
       nip05,
       body
+    );
+
+    -- Lifecycle lookups: NIP-09 e/a deletion and the NIP-40 sweep.
+
+    -- A deletion must survive the crawler's five-minute cursor overlap and
+    -- any NIP-50 re-ingest. The key is e:<event-id>, a:<address> or
+    -- p:<pubkey> (NIP-62 vanish); pubkey is the signer that requested it.
+    CREATE TABLE IF NOT EXISTS tombstones (
+      key TEXT PRIMARY KEY,
+      kind TEXT NOT NULL,
+      pubkey TEXT,
+      deleted_at INTEGER NOT NULL
     );
 
     CREATE TABLE IF NOT EXISTS discovery_cursors (
@@ -233,9 +262,21 @@ export function openStore(dbPath, opts = {}) {
       ['status', 'TEXT'],
       ['participant_count', 'INTEGER'],
       ['platforms', 'TEXT'],
+      ['source_event_id', 'TEXT'],
+      ['source_address', 'TEXT'],
+      ['expires_at', 'INTEGER'],
+      ['metadata', 'TEXT'],
     ]) {
       if (!columns.has(name)) db.exec(`ALTER TABLE services ADD COLUMN ${name} ${type}`);
     }
+
+    // After the migration above, never before it: on an existing database
+    // the columns do not exist until the ALTER TABLE loop has run.
+    db.exec(`
+      CREATE INDEX IF NOT EXISTS idx_services_source_event ON services(source_event_id);
+      CREATE INDEX IF NOT EXISTS idx_services_source_address ON services(source_address);
+      CREATE INDEX IF NOT EXISTS idx_services_expires_at ON services(expires_at);
+    `);
   } else {
     // A reader must not migrate the schema, so if the crawler has not added a
     // column this build's queries reference, fail here instead of preparing a
@@ -245,10 +286,11 @@ export function openStore(dbPath, opts = {}) {
     const columns = new Set(
       db.prepare(`PRAGMA table_info(services)`).all().map((column) => column.name),
     );
-    if (!columns.has('posted_at') || !columns.has('starts_at') || !columns.has('platforms')) {
+    if (!columns.has('posted_at') || !columns.has('starts_at') || !columns.has('platforms')
+      || !columns.has('source_event_id') || !columns.has('expires_at') || !columns.has('metadata')) {
       db.close();
       throw new Error(
-        'index schema is older than this build (services.posted_at/starts_at/platforms are missing); waiting for the crawler to migrate it',
+        'index schema is older than this build (services.posted_at/starts_at/platforms/source_event_id/expires_at/metadata are missing); waiting for the crawler to migrate it',
       );
     }
   }
@@ -260,14 +302,16 @@ export function openStore(dbPath, opts = {}) {
       last_resolved_at, last_reachable_at, last_status, last_error,
       title, description, body, media_url, media_type, thumbnail_url,
       blurhash, thumbhash, hashtags, content_warning, posted_at, seen_relays,
-      starts_at, ends_at, all_day, location, status, participant_count, platforms
+      starts_at, ends_at, all_day, location, status, participant_count, platforms,
+      source_event_id, source_address, expires_at, metadata
     ) VALUES (
       @pubkey, @itemId, @kind, @npub, @nip05, @endpoint, @fingerprint, @family,
       @anchored, @usedFallback, @attestationCount, @isRevoked, @ttlSeconds,
       @lastResolvedAt, @lastReachableAt, @lastStatus, @lastError,
       @title, @description, @body, @mediaUrl, @mediaType, @thumbnailUrl,
       @blurhash, @thumbhash, @hashtags, @contentWarning, @postedAt, @seenRelays,
-      @startsAt, @endsAt, @allDay, @location, @status, @participantCount, @platforms
+      @startsAt, @endsAt, @allDay, @location, @status, @participantCount, @platforms,
+      @sourceEventId, @sourceAddress, @expiresAt, @metadata
     )
     ON CONFLICT (pubkey, item_id) DO UPDATE SET
       kind = excluded.kind,
@@ -308,7 +352,11 @@ export function openStore(dbPath, opts = {}) {
       location = COALESCE(excluded.location, services.location),
       status = COALESCE(excluded.status, services.status),
       participant_count = COALESCE(excluded.participant_count, services.participant_count),
-      platforms = COALESCE(excluded.platforms, services.platforms)
+      platforms = COALESCE(excluded.platforms, services.platforms),
+      source_event_id = COALESCE(excluded.source_event_id, services.source_event_id),
+      source_address = COALESCE(excluded.source_address, services.source_address),
+      expires_at = COALESCE(excluded.expires_at, services.expires_at),
+      metadata = COALESCE(excluded.metadata, services.metadata)
   `);
 
   // Partial updates (e.g. attaching a NIP-05 handle without re-fetching
@@ -344,9 +392,37 @@ export function openStore(dbPath, opts = {}) {
     syncFts(row.pubkey, row.itemId);
   });
 
+  const eventTombstoneStmt = db.prepare(`SELECT pubkey FROM tombstones WHERE key = ? LIMIT 1`);
+  const addressTombstoneStmt = db.prepare(`SELECT pubkey, deleted_at FROM tombstones WHERE key = ?`);
+  const vanishedAuthorStmt = db.prepare(`SELECT 1 FROM tombstones WHERE key = ? LIMIT 1`);
+
+  /**
+   * A deleted event must not come back through the crawler's five-minute
+   * cursor overlap or a NIP-50 ingest. Event tombstones carry the deleting
+   * author's pubkey and only block that author's event, so one author cannot
+   * suppress another's id. Address tombstones only block versions at or
+   * before the deletion, so an author legitimately republishing after
+   * deleting is not locked out forever; NIP-62 vanish blocks the author.
+   */
+  function isTombstoned(row) {
+    if (row.sourceEventId) {
+      const tombstone = eventTombstoneStmt.get(`e:${row.sourceEventId}`);
+      if (tombstone && tombstone.pubkey === row.pubkey) return true;
+    }
+    if (vanishedAuthorStmt.get(`p:${row.pubkey}`)) return true;
+    if (row.sourceAddress) {
+      const tombstone = addressTombstoneStmt.get(`a:${row.sourceAddress}`);
+      if (tombstone && tombstone.pubkey === row.pubkey
+        && (row.createdAt == null || tombstone.deleted_at >= row.createdAt)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   /** Shared by every adapter; adapter-specific wrappers below shape their own result into this row. */
   function upsertRow(row) {
-    upsertTxn({
+    const merged = {
       mediaUrl: null,
       mediaType: null,
       thumbnailUrl: null,
@@ -363,8 +439,16 @@ export function openStore(dbPath, opts = {}) {
       status: null,
       participantCount: null,
       platforms: null,
+      metadata: null,
+      sourceEventId: null,
+      sourceAddress: null,
+      expiresAt: null,
+      createdAt: null,
       ...row,
-    });
+    };
+    if (isTombstoned(merged)) return false;
+    upsertTxn(merged);
+    return true;
   }
 
   /**
@@ -395,6 +479,9 @@ export function openStore(dbPath, opts = {}) {
       title: fetched.title ?? null,
       description: fetched.description ?? null,
       body: fetched.body ?? null,
+      // NIP-09 can target the NCC-02 anchor's address too; NCC-02 revocation
+      // remains the authoritative lifecycle for these rows.
+      sourceAddress: `30059:${resolved.pubkey}:${resolved.serviceId}`,
     });
   }
 
@@ -445,6 +532,10 @@ export function openStore(dbPath, opts = {}) {
       body: fetched.text ?? null,
       thumbnailUrl: fetched.image ?? null,
       seenRelays: seenRelays.length ? JSON.stringify(seenRelays) : null,
+      sourceEventId: resolved.sourceEventId ?? null,
+      sourceAddress: resolved.sourceAddress ?? null,
+      createdAt: resolved.createdAt ?? null,
+      expiresAt: resolved.expiresAt ?? null,
     });
   }
 
@@ -461,10 +552,16 @@ export function openStore(dbPath, opts = {}) {
    * @param {import('./adapters/article.js').ResolvedArticle | import('./adapters/media.js').ResolvedMedia | import('./adapters/calendar.js').ResolvedEvent | import('./adapters/live.js').ResolvedLiveStream} resolved
    * @param {string|null} [nip05] verified `name@domain`, or null if absent/unverifiable
    * @param {string[]} [seenRelays] - relay URLs that delivered this event (see relayTracking.js); omit/empty to leave whatever was already stored untouched
+   * @param {{ sourceEventId?: string|null, sourceAddress?: string|null, createdAt?: number|null, expiresAt?: number|null }} [meta]
+   *   Event-level lifecycle fields (see src/eventMeta.js). Optional so a
+   *   partial update (a NIP-05 recheck) never has to invent them.
+   * @returns {boolean} false when the event is expired or tombstoned
    */
-  function upsertContent(resolved, nip05 = null, seenRelays = []) {
+  function upsertContent(resolved, nip05 = null, seenRelays = [], meta = null) {
     const now = Math.floor(Date.now() / 1000);
-    upsertRow({
+    const expiresAt = resolved.expiresAt ?? meta?.expiresAt ?? null;
+    if (expiresAt != null && expiresAt <= now) return false;
+    return upsertRow({
       pubkey: resolved.pubkey,
       itemId: resolved.itemId,
       kind: resolved.kind,
@@ -503,6 +600,11 @@ export function openStore(dbPath, opts = {}) {
       participantCount: resolved.participantCount ?? null,
       platforms:
         resolved.platforms && resolved.platforms.length ? JSON.stringify(resolved.platforms) : null,
+      metadata: resolved.metadata ? JSON.stringify(resolved.metadata) : null,
+      sourceEventId: resolved.sourceEventId ?? meta?.sourceEventId ?? null,
+      sourceAddress: resolved.sourceAddress ?? meta?.sourceAddress ?? null,
+      createdAt: resolved.createdAt ?? meta?.createdAt ?? null,
+      expiresAt,
     });
   }
 
@@ -561,9 +663,26 @@ export function openStore(dbPath, opts = {}) {
     'title-desc': `(title IS NULL OR title = ''), lower(title) DESC, pubkey, itemId`,
   };
 
-  function search(query, limit = 20, offset = 0, sort = 'relevance') {
+  function buildSearchWhere(query, filters = {}) {
     const matchQuery = buildMatchQuery(query);
-    if (!matchQuery) return [];
+    if (!matchQuery) return null;
+    const where = ['services_fts MATCH ?'];
+    const params = [matchQuery];
+    if (Array.isArray(filters.kinds) && filters.kinds.length > 0) {
+      where.push(`s.kind IN (${filters.kinds.map(() => '?').join(', ')})`);
+      params.push(...filters.kinds);
+    }
+    if (filters.author) {
+      where.push('s.pubkey = ?');
+      params.push(filters.author);
+    }
+    return { where: where.join(' AND '), params };
+  }
+
+  function search(query, limit = 20, offset = 0, sort = 'relevance', filters = {}) {
+    const match = buildSearchWhere(query, filters);
+    if (!match) return [];
+    const { where, params } = match;
     const orderBy = SORT_ORDERS[sort] ?? SORT_ORDERS.relevance;
     const rows = db
       .prepare(
@@ -582,8 +701,17 @@ export function openStore(dbPath, opts = {}) {
                   s.participant_count AS "participantCount",
                   s.media_url AS "mediaUrl", s.media_type AS "mediaType",
                   s.thumbnail_url AS "thumbnailUrl",
-                  s.blurhash, s.thumbhash, s.hashtags, s.platforms,
+                  s.blurhash, s.thumbhash, s.hashtags, s.platforms, s.metadata,
                   s.content_warning AS "contentWarning",
+                  -- The author's current profile, when one is indexed. Kept
+                  -- as separate columns here so a result can show a name and
+                  -- avatar without the UI firing one kind:0 relay query per
+                  -- row (see ui/src/hooks/useAuthor.ts). A live NIP-50 hit
+                  -- has no indexed profile yet and simply arrives without it.
+                  prof.title AS "authorName",
+                  prof.thumbnail_url AS "authorPicture",
+                  prof.description AS "authorAbout",
+                  COALESCE(s.nip05, prof.nip05) AS "authorNip05",
                   snippet(services_fts, 5, '[', ']', '…', 12) AS snippet,
                   bm25(services_fts, 0, 0, 30.0, 8.0, 5.0, 1.0) AS rank,
                   -- A small tiebreak, not a reranking signal: subtracted
@@ -609,7 +737,11 @@ export function openStore(dbPath, opts = {}) {
                   ) AS boost
            FROM services_fts f
            JOIN services s ON s.pubkey = f.pubkey AND s.item_id = f.item_id
-           WHERE services_fts MATCH ?
+           LEFT JOIN services prof
+             ON prof.pubkey = s.pubkey
+            AND prof.item_id = '_profile'
+            AND prof.kind = 'profile'
+           WHERE ${where}
          ), ranked AS (
            SELECT *, ROW_NUMBER() OVER (
              PARTITION BY pubkey, kind,
@@ -623,11 +755,29 @@ export function openStore(dbPath, opts = {}) {
          ORDER BY ${orderBy}
          LIMIT ? OFFSET ?`,
       )
-      .all(matchQuery, limit, offset);
-    return rows.map(({ rank, boost, dupeRank, ...row }) => ({
+      .all(...params, limit, offset);
+    return rows.map(({
+      rank,
+      boost,
+      dupeRank,
+      authorName,
+      authorPicture,
+      authorAbout,
+      authorNip05,
+      ...row
+    }) => ({
       ...row,
+      author: authorName || authorPicture || authorAbout
+        ? {
+            name: authorName ?? null,
+            picture: authorPicture ?? null,
+            about: authorAbout ?? null,
+            nip05: authorNip05 ?? null,
+          }
+        : null,
       hashtags: parseHashtags(row.hashtags),
       platforms: parseHashtags(row.platforms),
+      metadata: parseHashtags(row.metadata),
       alternates:
         row.title == null && row.description == null
           ? []
@@ -635,7 +785,24 @@ export function openStore(dbPath, opts = {}) {
     }));
   }
 
-  // --- posted_at backfill ----------------------------------------------------
+  // --- per-kind counts for the tab bar --------------------------------------
+  // The UI used to count only the rows on the current page, which made a
+  // tab's number disagree with what clicking it returned as soon as there
+  // was more than one page. This is one GROUP BY over the same FTS matches;
+  // server.js only asks for it on page 1, where the tab bar is rendered.
+  function countByKind(query, filters = {}) {
+    const match = buildSearchWhere(query, filters);
+    if (!match) return {};
+    const rows = db.prepare(`
+      SELECT s.kind AS kind, COUNT(*) AS count
+        FROM services_fts f
+        JOIN services s ON s.pubkey = f.pubkey AND s.item_id = f.item_id
+       WHERE ${match.where}
+       GROUP BY s.kind`).all(...match.params);
+    return Object.fromEntries(rows.map((row) => [row.kind, row.count]));
+  }
+
+
   // Rows indexed before `posted_at` existed have no posting date, and
   // discovery will not revisit them on its own: it resumes from per-relay
   // cursors, so an old event is only re-delivered if its author replaces it.
@@ -763,6 +930,63 @@ export function openStore(dbPath, opts = {}) {
   function getService(pubkey, itemId) {
     const row = db.prepare(`SELECT * FROM services WHERE pubkey = ? AND item_id = ?`).get(pubkey, itemId);
     return row ? { ...row, hashtags: parseHashtags(row.hashtags), platforms: parseHashtags(row.platforms) } : row;
+  }
+
+  // --- author/profile preview ------------------------------------------------
+  // The UI opens a profile preview from a result row or the Profiles tab.
+  // Everything needed for the header already lives in the profile row; the
+  // recent list and per-kind counts are what make the dialog worth opening.
+  // `limit` is clamped so a caller cannot turn this into an unbounded scan.
+  const getAuthorProfileStmt = db.prepare(`
+    SELECT pubkey, npub, nip05, endpoint, title, description, thumbnail_url,
+           last_resolved_at
+      FROM services
+     WHERE pubkey = ? AND item_id = '_profile' AND kind = 'profile'`);
+  const getAuthorExistsStmt = db.prepare(`SELECT 1 FROM services WHERE pubkey = ? LIMIT 1`);
+  const getAuthorCountsStmt = db.prepare(`
+    SELECT kind, COUNT(*) AS count
+      FROM services
+     WHERE pubkey = ?
+     GROUP BY kind`);
+  const getAuthorRecentStmt = db.prepare(`
+    SELECT item_id AS "itemId", kind, endpoint, title, description,
+           thumbnail_url AS "thumbnailUrl", media_url AS "mediaUrl",
+           media_type AS "mediaType",
+           posted_at * 1000 AS "postedAt",
+           last_resolved_at * 1000 AS "indexedAt"
+      FROM services
+     WHERE pubkey = ? AND item_id != '_profile'
+     ORDER BY COALESCE(posted_at, last_resolved_at) DESC, item_id
+     LIMIT ?`);
+
+  /**
+   * @param {string} pubkey hex pubkey
+   * @param {{ limit?: number }} [options]
+   * @returns {{ profile: object|null, counts: Record<string, number>, recent: object[] }|null}
+   */
+  function getAuthor(pubkey, { limit = 10 } = {}) {
+    const profile = getAuthorProfileStmt.get(pubkey) ?? null;
+    if (!profile && !getAuthorExistsStmt.get(pubkey)) return null;
+    const counts = Object.fromEntries(
+      getAuthorCountsStmt.all(pubkey).map((row) => [row.kind, row.count]),
+    );
+    const recent = getAuthorRecentStmt.all(pubkey, Math.min(Math.max(Number(limit) || 10, 1), 25));
+    return {
+      profile: profile
+        ? {
+            pubkey: profile.pubkey,
+            npub: profile.npub,
+            name: profile.title ?? null,
+            about: profile.description ?? null,
+            picture: profile.thumbnail_url ?? null,
+            website: profile.endpoint ?? null,
+            nip05: profile.nip05 ?? null,
+            indexedAt: profile.last_resolved_at ? profile.last_resolved_at * 1000 : null,
+          }
+        : null,
+      counts,
+      recent,
+    };
   }
 
   function listNip65AuthorsToCheck(limit = 5, olderThanSeconds = 7 * 24 * 60 * 60) {
@@ -928,10 +1152,61 @@ export function openStore(dbPath, opts = {}) {
     return deleteServiceStmt.run(pubkey, itemId).changes;
   }
 
+  // --- NIP-09 / NIP-40 / NIP-62 lifecycle -----------------------------------
+  const rowBySourceEventStmt = db.prepare(`
+    SELECT pubkey, item_id AS "itemId", kind, source_address AS "sourceAddress"
+      FROM services WHERE source_event_id = ? LIMIT 1`);
+  const rowBySourceAddressStmt = db.prepare(`
+    SELECT pubkey, item_id AS "itemId", kind, source_event_id AS "sourceEventId"
+      FROM services WHERE source_address = ? LIMIT 1`);
+  const addTombstoneStmt = db.prepare(`
+    INSERT INTO tombstones (key, kind, pubkey, deleted_at)
+    VALUES (?, ?, ?, ?)
+    ON CONFLICT (key) DO UPDATE SET deleted_at = MAX(tombstones.deleted_at, excluded.deleted_at)`);
+  const pubkeyRowsStmt = db.prepare(`SELECT item_id AS "itemId" FROM services WHERE pubkey = ?`);
+  const expiredRowsStmt = db.prepare(`
+    SELECT pubkey, item_id AS "itemId" FROM services
+     WHERE expires_at IS NOT NULL AND expires_at <= ?
+     LIMIT ?`);
+
+  /** @returns {{ pubkey: string, itemId: string, kind: string, sourceAddress: string|null }|null} */
+  function getRowBySourceEventId(eventId) {
+    return rowBySourceEventStmt.get(eventId) ?? null;
+  }
+
+  /** @returns {{ pubkey: string, itemId: string, kind: string, sourceEventId: string|null }|null} */
+  function getRowBySourceAddress(address) {
+    return rowBySourceAddressStmt.get(address) ?? null;
+  }
+
+  /**
+   * @param {string} key `e:<id>`, `a:<address>` or `p:<pubkey>`
+   * @param {'event'|'address'|'author'} kind
+   * @param {string|null} pubkey the signer that requested the deletion
+   * @param {number} deletedAt event `created_at`, unix seconds
+   */
+  function addTombstone(key, kind, pubkey, deletedAt) {
+    addTombstoneStmt.run(key, kind, pubkey ?? null, deletedAt);
+  }
+
+  /** NIP-62 vanish: remove every row the author has in the index. */
+  function removeAllForPubkey(pubkey) {
+    const rows = pubkeyRowsStmt.all(pubkey).map((row) => ({ pubkey, itemId: row.itemId }));
+    if (rows.length) deleteBatchTxn(rows);
+    return rows.length;
+  }
+
+  /** NIP-40 sweep; called from the lifecycle crawler on the shared tick. */
+  function deleteExpired(now = Math.floor(Date.now() / 1000), limit = 1000) {
+    const rows = expiredRowsStmt.all(now, limit);
+    if (rows.length) deleteBatchTxn(rows);
+    return rows.length;
+  }
+
   // A readonly store only ever serves reads -- exporting the write helpers
   // would just move a SQLITE_READONLY failure further from its cause.
   if (readonly) {
-    return { search, getService, getStatus };
+    return { search, countByKind, getService, getAuthor, getStatus };
   }
 
   return {
@@ -941,8 +1216,15 @@ export function openStore(dbPath, opts = {}) {
     upsertContent,
     attachNip05,
     search,
+    countByKind,
     getService,
+    getAuthor,
     removeService,
+    getRowBySourceEventId,
+    getRowBySourceAddress,
+    addTombstone,
+    removeAllForPubkey,
+    deleteExpired,
     listNip65AuthorsToCheck,
     saveNip65RelayList,
     markNip65AuthorChecked,

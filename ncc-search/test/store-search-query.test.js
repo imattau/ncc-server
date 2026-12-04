@@ -164,3 +164,22 @@ test('search() sorts by title, case-insensitively, with untitled rows last', () 
     cleanup();
   }
 });
+
+test('search() filters by row kind and author, and countByKind counts the whole result set', () => {
+  const { store, cleanup } = freshStore();
+  try {
+    const alice = 'a'.repeat(64);
+    const bob = 'b'.repeat(64);
+    store.upsertContent({ pubkey: alice, itemId: 'a1', kind: KIND_ARTICLE, title: 'Wallet guide', body: 'Wallet.' });
+    store.upsertContent({ pubkey: alice, itemId: 'a2', kind: KIND_PROFILE, title: 'Alice wallet', body: 'Wallet person.' });
+    store.upsertContent({ pubkey: bob, itemId: 'b1', kind: KIND_ARTICLE, title: 'Wallet notes', body: 'Wallet.' });
+
+    assert.deepEqual(store.search('wallet', 20, 0, 'relevance', { kinds: [KIND_ARTICLE] })
+      .map((row) => row.itemId).sort(), ['a1', 'b1']);
+    assert.deepEqual(store.search('wallet', 20, 0, 'relevance', { author: alice })
+      .map((row) => row.itemId).sort(), ['a1', 'a2']);
+    assert.deepEqual(store.countByKind('wallet'), { [KIND_ARTICLE]: 2, [KIND_PROFILE]: 1 });
+  } finally {
+    cleanup();
+  }
+});

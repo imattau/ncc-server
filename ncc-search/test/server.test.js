@@ -261,3 +261,71 @@ test('GET /search drops local/private client relays before they reach the adapte
   });
   assert.deepEqual(received, ['wss://relay.example/']);
 });
+
+test('GET /search passes kind/author filters to the store and returns counts', async () => {
+  const author = 'a'.repeat(64);
+  const calls = [];
+  const store = {
+    search: (_q, _limit, _offset, _sort, filters) => {
+      calls.push(filters);
+      return [];
+    },
+    countByKind: (_q, filters) => {
+      assert.deepEqual(filters, { author });
+      return { article: 2, wiki: 1 };
+    },
+    getService: () => null,
+  };
+  const app = createServer(store, null);
+
+  const body = (await app.inject({
+    method: 'GET',
+    url: `/search?q=wallet&kind=article,repo&author=${author}`,
+  })).json();
+
+  assert.deepEqual(calls[0], { kinds: ['article', 'repo'], author });
+  assert.deepEqual(body.counts, { article: 2, wiki: 1 });
+});
+
+test('GET /search drops malformed kind values and ignores a malformed author', async () => {
+  let received = null;
+  const store = {
+    search: (_q, _limit, _offset, _sort, filters) => {
+      received = filters;
+      return [];
+    },
+    countByKind: () => ({}),
+    getService: () => null,
+  };
+  const app = createServer(store, null);
+
+  await app.inject({ method: 'GET', url: '/search?q=wallet&kind=Article,!!,repo&author=nope' });
+  assert.deepEqual(received, { kinds: ['repo'] });
+});
+
+test('GET /author/:pubkey returns the profile preview payload', async () => {
+  const pubkey = 'a'.repeat(64);
+  const store = {
+    ...fakeStore([]),
+    getAuthor: (requested) => requested === pubkey
+      ? { profile: { pubkey, name: 'Alice' }, counts: { article: 2 }, recent: [] }
+      : null,
+  };
+  const app = createServer(store, null);
+
+  const res = await app.inject({ method: 'GET', url: `/author/${pubkey}` });
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.json().profile.name, 'Alice');
+  assert.deepEqual(res.json().counts, { article: 2 });
+});
+
+test('GET /author/:pubkey rejects a malformed pubkey and 404s an unknown one', async () => {
+  const store = { ...fakeStore([]), getAuthor: () => null };
+  const app = createServer(store, null);
+
+  assert.equal((await app.inject({ method: 'GET', url: '/author/not-a-key' })).statusCode, 400);
+  assert.equal(
+    (await app.inject({ method: 'GET', url: `/author/${'b'.repeat(64)}` })).statusCode,
+    404,
+  );
+});

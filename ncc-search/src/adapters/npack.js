@@ -25,6 +25,7 @@
 
 import { discoverFromRelays } from '../relayDiscovery.js';
 import { postedAtOf } from '../postedAt.js';
+import { contentMeta } from '../eventMeta.js';
 
 export const KIND_NPACK_RELEASE = 9900;
 export const KIND_NPACK_ARTIFACT = 1063;
@@ -101,6 +102,7 @@ export function resolveNpackRelease(event) {
     homepage,
     postedAt: postedAtOf(event),
     hashtags: categories.length ? categories : null,
+    ...contentMeta(event),
   };
 }
 
@@ -142,6 +144,10 @@ export function toSearchRow(release, artifact) {
     endpoint: release.homepage,
     postedAt: release.postedAt ?? null,
     hashtags: release.hashtags,
+    sourceEventId: release.sourceEventId ?? null,
+    sourceAddress: release.sourceAddress ?? null,
+    createdAt: release.createdAt ?? null,
+    expiresAt: release.expiresAt ?? null,
   };
 }
 

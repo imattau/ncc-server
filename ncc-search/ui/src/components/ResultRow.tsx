@@ -1,5 +1,6 @@
 import { useState, type MouseEvent } from 'react';
-import { BookOpenText, EyeOff, Image as ImageIcon, Play, Video as VideoIcon } from 'lucide-react';
+import { nip19 } from 'nostr-tools';
+import { BookOpenText, EyeOff, Image as ImageIcon, Play, UserRound, Video as VideoIcon } from 'lucide-react';
 import type { ResultKind, SearchResult } from '@/lib/api';
 import { useAuthor } from '@/hooks/useAuthor';
 import { useMediaProbe } from '@/hooks/useMediaProbe';
@@ -13,6 +14,7 @@ import { truncateIdentity } from '@/lib/identity';
 import { Snippet } from '@/components/Snippet';
 import { ArticlePreviewDialog } from '@/components/ArticlePreviewDialog';
 import { MediaPreviewDialog } from '@/components/MediaPreviewDialog';
+import { ProfilePreviewDialog } from '@/components/ProfilePreviewDialog';
 
 const KIND_LABEL: Record<ResultKind, string> = {
   'ncc-service': 'NCC service',
@@ -28,6 +30,15 @@ const KIND_LABEL: Record<ResultKind, string> = {
   npack: 'package',
   app: 'app',
   community: 'community',
+  wiki: 'wiki',
+  listing: 'listing',
+  repo: 'repository',
+  bookmark: 'bookmark',
+  'podcast-episode': 'podcast episode',
+  snippet: 'code snippet',
+  highlight: 'highlight',
+  group: 'group',
+  note: 'note',
 };
 
 const PLATFORM_LABELS: Record<string, string> = {
@@ -56,6 +67,36 @@ function platformSummary(platforms: string[]): string {
 
 const MEDIA_KINDS = new Set<ResultKind>(['image', 'video', 'short-video']);
 const VIDEO_KINDS = new Set<ResultKind>(['video', 'short-video']);
+
+function priceLabel(result: SearchResult): string | null {
+  if (result.kind !== 'listing') return null;
+  const price = result.metadata?.price as { amount?: string|null; currency?: string|null; frequency?: string|null } | undefined;
+  if (!price?.amount) return null;
+  return [price.amount, price.currency, price.frequency ? `/ ${price.frequency}` : null]
+    .filter(Boolean)
+    .join(' ');
+}
+function noteHref(result: SearchResult): string | null {
+  if (result.kind !== 'note' || !result.eventId) return null;
+  try {
+    return `https://njump.me/${nip19.neventEncode({ id: result.eventId, author: result.pubkey })}`;
+  } catch {
+    return null;
+  }
+}
+
+function wikiHref(result: SearchResult): string | null {
+  if (result.kind !== 'wiki') return null;
+  try {
+    return `https://njump.me/${nip19.naddrEncode({
+      kind: 30818,
+      pubkey: result.pubkey,
+      identifier: result.itemId,
+    })}`;
+  } catch {
+    return null;
+  }
+}
 
 /** NIP-52/NIP-53 start time; all-day events show a date without a time. */
 function scheduleLabel(result: SearchResult): string | null {
@@ -313,10 +354,16 @@ export function ResultRow({
   /** Blur publisher-flagged NSFW media until clicked -- see lib/nsfw.ts. */
   blurNsfw?: boolean;
 }) {
-  const author = useAuthor(result.pubkey);
-  const displayName = author.data?.metadata?.name?.trim();
-  const rawIdentity = result.nip05 ?? displayName ?? result.npub ?? result.pubkey;
+  const author = result.author ?? null;
+  // The backend joins the author's indexed profile onto every result, so the
+  // common path needs no relay query. Only a live NIP-50 hit whose author is
+  // not indexed yet (or an older index without the join) falls back to one.
+  const needsAuthorFallback = !author?.name && !author?.nip05;
+  const relayAuthor = useAuthor(needsAuthorFallback ? result.pubkey : undefined);
+  const displayName = author?.name?.trim() || relayAuthor.data?.metadata?.name?.trim();
+  const rawIdentity = result.nip05 ?? author?.nip05 ?? displayName ?? result.npub ?? result.pubkey;
   const identity = truncateIdentity(rawIdentity);
+  const [profileOpen, setProfileOpen] = useState(false);
 
   const isMedia = MEDIA_KINDS.has(result.kind);
   // A compact thumbnail applies to any image/video result, plus
@@ -346,7 +393,7 @@ export function ResultRow({
   // there is for an ncc-service/nsite result.
   const href = result.kind.startsWith('nsite')
     ? nsiteHref(result.pubkey, result.npub, result.itemId)
-    : (sanitizeHref(result.endpoint) ??
+    : (wikiHref(result) ?? noteHref(result) ?? sanitizeHref(result.endpoint) ??
         (isMedia || result.kind === 'npack' ? sanitizeHref(result.mediaUrl) : null));
   const title = result.title?.trim() || identity;
   const body = result.snippet || result.description || '';
@@ -390,7 +437,15 @@ export function ResultRow({
       {/* Breadcrumb/meta line, now under the title -- identity, kind, reachability. */}
       <div className="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-2 text-sm">
         <IdentityMark seed={result.pubkey} letter={identity.slice(0, 1).toUpperCase()} />
-        <span className="truncate text-emerald-700 dark:text-emerald-400">{identity}</span>
+        <button
+          type="button"
+          onClick={() => setProfileOpen(true)}
+          aria-haspopup="dialog"
+          title={author?.about ?? 'View profile preview'}
+          className="max-w-full truncate rounded text-emerald-700 hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none dark:text-emerald-400"
+        >
+          {identity}
+        </button>
         <span className="text-muted-foreground" aria-hidden="true">·</span>
         <span className="text-muted-foreground">{KIND_LABEL[result.kind]}</span>
         {result.platforms && result.platforms.length > 0 && (
@@ -476,6 +531,14 @@ export function ResultRow({
             </span>
           </>
         )}
+        {priceLabel(result) && (
+          <>
+            <span className="text-muted-foreground" aria-hidden="true">·</span>
+            <span className="rounded-full bg-muted px-1.5 py-0.5 text-xs font-medium text-foreground/80">
+              {priceLabel(result)}
+            </span>
+          </>
+        )}
         {/* Only reachable with safe search off -- see SearchPage.tsx's
             `results` filter. Labels what the publisher tagged; this app
             makes no judgment of its own, see src/adapters/media.js. */}
@@ -538,9 +601,28 @@ export function ResultRow({
         </button>
       )}
 
+      {result.kind === 'profile' && (
+        <button
+          type="button"
+          onClick={() => setProfileOpen(true)}
+          aria-haspopup="dialog"
+          className="mt-2 inline-flex items-center gap-1.5 rounded text-sm font-medium text-blue-700 hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none dark:text-blue-400"
+        >
+          <UserRound className="size-4" aria-hidden="true" />
+          View profile
+        </button>
+      )}
+
       {result.kind === 'article' && (
         <ArticlePreviewDialog result={result} open={previewOpen} onClose={() => setPreviewOpen(false)} />
       )}
+
+      <ProfilePreviewDialog
+        pubkey={result.pubkey}
+        initialAuthor={result.author ?? undefined}
+        open={profileOpen}
+        onClose={() => setProfileOpen(false)}
+      />
 
       {preview && (
         <MediaPreviewDialog

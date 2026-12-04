@@ -3,7 +3,7 @@
 import { NRelay1 } from '@nostrify/nostrify';
 import type { NostrEvent, NostrFilter } from '@nostrify/nostrify';
 
-import type { SearchSort } from '@/lib/api';
+import type { SearchResult, SearchSort } from '@/lib/api';
 
 import { openDb, type LocalDb } from './db';
 import { CRAWL_KINDS, eventToRow, rowKey, shouldReplace, toSearchResult } from './rows';
@@ -57,6 +57,14 @@ const KIND_LABELS: Record<number, string> = {
   30311: 'live streams',
   34550: 'communities',
   32267: 'apps',
+  30818: 'wiki articles',
+  30402: 'listings',
+  30617: 'repositories',
+  39701: 'bookmarks',
+  54: 'podcast episodes',
+  1337: 'code snippets',
+  9802: 'highlights',
+  39000: 'groups',
 };
 
 function sleep(ms: number): Promise<void> {
@@ -242,13 +250,26 @@ class Crawler {
     }
     const sorted = sortRows(matches, sort, scores);
     const page = sorted.slice(offset, offset + limit);
+    // The nsite edition has no /search join, but it does index kind:0 rows of
+    // its own. Attach the same `author` shape the backend returns so
+    // ResultRow/ProfilePreviewDialog work identically in both editions.
+    const authorFor = (pubkey: string): SearchResult['author'] => {
+      const profile = this.rows.get(rowKey('profile', pubkey, '_profile'));
+      if (!profile) return null;
+      return {
+        name: profile.title ?? null,
+        picture: profile.thumbnailUrl ?? null,
+        about: profile.description ?? null,
+        nip05: null,
+      };
+    };
     post({
       type: 'search',
       id: message.id,
       response: {
         query,
         sort,
-        results: page.map((row) => toSearchResult(row, query)),
+        results: page.map((row) => toSearchResult(row, query, authorFor(row.pubkey))),
         hasMore: offset + limit < sorted.length,
       },
     });

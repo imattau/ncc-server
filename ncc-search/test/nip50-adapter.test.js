@@ -136,13 +136,38 @@ test('search() maps a named nsite to its d-tag itemId', async () => {
   assert.equal(hits[0].npub, nip19.npubEncode(event.pubkey));
 });
 
-test('search() discards events of kinds outside the NCC/nsite set, even if a lenient relay returns them', async () => {
-  const offKind = { id: 'e3', kind: 1, pubkey: 'c'.repeat(64), tags: [], content: 'just a note', created_at: 0 };
+test('search() discards events of kinds outside the searchable set, even if a lenient relay returns them', async () => {
+  const offKind = { id: 'e3', kind: 2, pubkey: 'c'.repeat(64), tags: [], content: 'not indexed', created_at: 0 };
   const adapter = new Nip50Adapter(fakePool([offKind]), fakeConfig());
   adapter.prober = { filterCapable: async (relays) => relays };
 
   const hits = await adapter.search('anything');
   assert.deepEqual(hits, []);
+});
+
+test('search() returns a kind:1 note as a live-only hit and never ingests it', async () => {
+  const note = {
+    id: 'e4',
+    kind: 1,
+    pubkey: 'c'.repeat(64),
+    tags: [['t', 'Nostr']],
+    content: 'A **short** note about wallets.',
+    created_at: 1_700_000_000,
+    sig: 'f'.repeat(128),
+  };
+  const contentCrawler = stubContentCrawler();
+  const adapter = new Nip50Adapter(fakePool([note]), fakeConfig(), { contentCrawler });
+  adapter.prober = { filterCapable: async (relays) => relays };
+
+  const hits = await adapter.search('wallets');
+  assert.equal(hits.length, 1);
+  assert.equal(hits[0].kind, 'note');
+  assert.equal(hits[0].itemId, 'e4');
+  assert.equal(hits[0].description, 'A short note about wallets.');
+  assert.deepEqual(hits[0].hashtags, ['nostr']);
+  // Notes are live-search-only by design: there is no notes crawler.
+  assert.equal(contentCrawler.ingestedArticles.length, 0);
+  assert.equal(contentCrawler.ingestedMedia.length, 0);
 });
 
 test('search() routes a NIP-23 article to the content crawler and maps summary -> description', async () => {

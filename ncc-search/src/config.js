@@ -73,6 +73,21 @@ export const config = {
   // relays for this subscription only. See adapters/app.js.
   enableApps: process.env.NCC_SEARCH_ENABLE_APPS !== 'false',
   appRelays: listEnv('NCC_SEARCH_APP_RELAYS', ['wss://relay.zapstore.dev']),
+  // NIP-54 wiki articles, NIP-99 classified listings, NIP-34 repository
+  // announcements and NIP-B0 bookmarks. All are relay-native (no fetch step)
+  // and low-volume relative to articles/media, so they share the content
+  // crawler with individual kill switches for operators who do not want a
+  // marketplace or link directory in their index.
+  enableWiki: process.env.NCC_SEARCH_ENABLE_WIKI !== 'false',
+  enableListings: process.env.NCC_SEARCH_ENABLE_LISTINGS !== 'false',
+  enableRepos: process.env.NCC_SEARCH_ENABLE_REPOS !== 'false',
+  enableBookmarks: process.env.NCC_SEARCH_ENABLE_BOOKMARKS !== 'false',
+  // Tier-2 relay-native kinds: NIP-F4 episodes (54), NIP-C0 snippets (1337),
+  // NIP-84 highlights (9802) and NIP-29 group metadata (39000).
+  enablePodcasts: process.env.NCC_SEARCH_ENABLE_PODCASTS !== 'false',
+  enableSnippets: process.env.NCC_SEARCH_ENABLE_SNIPPETS !== 'false',
+  enableHighlights: process.env.NCC_SEARCH_ENABLE_HIGHLIGHTS !== 'false',
+  enableGroups: process.env.NCC_SEARCH_ENABLE_GROUPS !== 'false',
   // Learn additional crawl relays from NIP-65 lists published by authors
   // already present in the index. Configured relays remain the bootstrap set.
   learnRelays: process.env.NCC_SEARCH_LEARN_RELAYS !== 'false',

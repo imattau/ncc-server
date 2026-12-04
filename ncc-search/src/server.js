@@ -12,6 +12,25 @@ import { parseClientRelays } from './clientRelays.js';
 // SORT_ORDERS keys; anything else is treated as relevance.
 const SORT_VALUES = new Set(['relevance', 'newest', 'oldest', 'title', 'title-desc']);
 
+// Row kinds are adapter names (`article`, `nsite-root`, `wiki`, ...), not
+// event kinds. Only a conservative shape reaches SQL; the values are
+// parameterized anyway, but a bounded vocabulary keeps a malformed filter
+// from turning into a full-table "no matches" request.
+const ROW_KIND_RE = /^[a-z][a-z0-9-]{0,40}$/;
+
+function parseKindFilter(value) {
+  if (!value) return undefined;
+  const kinds = [...new Set(String(value).split(',').map((part) => part.trim()).filter(Boolean))]
+    .filter((kind) => ROW_KIND_RE.test(kind))
+    .slice(0, 30);
+  return kinds.length ? kinds : undefined;
+}
+
+function parseAuthorFilter(value) {
+  const author = String(value ?? '').toLowerCase();
+  return /^[0-9a-f]{64}$/.test(author) ? author : null;
+}
+
 /**
  * @param {ReturnType<typeof import('./store.js').openStore>} store
  * @param {import('./adapters/nip50.js').Nip50Adapter} [nip50Adapter] optional
@@ -69,12 +88,26 @@ export function createServer(store, nip50Adapter = null, options = {}) {
     // better answer to a stale client than a 400. See store.search's
     // SORT_ORDERS for what each value means.
     const sort = SORT_VALUES.has(String(req.query.sort)) ? String(req.query.sort) : 'relevance';
+    const filters = {};
+    const kinds = parseKindFilter(req.query.kind);
+    if (kinds) filters.kinds = kinds;
+    const author = parseAuthorFilter(req.query.author);
+    if (author) filters.author = author;
 
     // Fetch one extra row to know whether another page exists, without a
     // separate COUNT(*) query -- then trim it back off before returning.
-    const indexRows = store.search(q, limit + 1, offset, sort);
+    const indexRows = store.search(q, limit + 1, offset, sort, filters);
     const hasMore = indexRows.length > limit;
     const indexResults = indexRows.slice(0, limit).map((r) => ({ ...r, source: 'index' }));
+    // Counts drive the tab bar. Only page 1 needs them; later pages reuse
+    // the same numbers and a second GROUP BY on every "Load more" would be
+    // wasted work. The first page of an unfiltered search is exactly where
+    // the numbers used to be wrong (they counted only loaded rows).
+    const counts = offset === 0 && typeof store.countByKind === 'function'
+      ? store.countByKind(q, filters.author ? { author: filters.author } : {})
+      : undefined;
+    const allowedHit = (hit) => (!filters.kinds || filters.kinds.includes(hit.kind))
+      && (!filters.author || hit.pubkey === filters.author);
 
     // Live NIP-50 results supplement the verified index; they never
     // replace it, and are only shown for a pubkey/item not already in it --
@@ -100,6 +133,7 @@ export function createServer(store, nip50Adapter = null, options = {}) {
       // and querySync's own id-based dedup (nostr-tools) wouldn't catch
       // that since the ids genuinely differ. First one seen wins.
       for (const hit of found) {
+        if (!allowedHit(hit)) continue;
         const key = `${hit.pubkey}\u0000${hit.itemId}`;
         if (seen.has(key)) continue;
         seen.add(key);
@@ -107,7 +141,27 @@ export function createServer(store, nip50Adapter = null, options = {}) {
       }
     }
 
-    return { query: q, sort, results: [...indexResults, ...liveHits], hasMore };
+    return {
+      query: q,
+      sort,
+      results: [...indexResults, ...liveHits],
+      hasMore,
+      ...(counts ? { counts } : {}),
+    };
+  });
+
+  // The profile preview's data: the profile row plus the author's per-kind
+  // counts and most recent indexed items. Read-only, like every other route
+  // here. Hex is required because the UI already holds the pubkey from a
+  // result; accepting npub as well would be a convenience with no caller.
+  app.get('/author/:pubkey', async (req, reply) => {
+    const pubkey = String(req.params.pubkey ?? '').toLowerCase();
+    if (!/^[0-9a-f]{64}$/.test(pubkey)) {
+      return reply.code(400).send({ error: 'expected a 64-character hex pubkey' });
+    }
+    const author = store.getAuthor(pubkey);
+    if (!author) return reply.code(404).send({ error: 'not found' });
+    return author;
   });
 
   // :itemId is an NCC-02 `d` tag, an nsite `d` tag, or `_root` for a root site.

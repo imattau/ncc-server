@@ -12,10 +12,18 @@ import type { LocalRow } from './types';
 // no endpoint fetches, so no NCC resolution and no article HTML. The Node
 // crawler indexes the same kinds plus the text it can fetch from endpoints
 // (see ../src/adapters/).
-export const CRAWL_KINDS = [30023, 20, 21, 22, 34235, 34236, 31922, 31923, 30311, 34550, 32267, 15128, 35128, 9900, 30059] as const;
+export const CRAWL_KINDS = [30023, 20, 21, 22, 34235, 34236, 31922, 31923, 30311, 34550, 32267, 15128, 35128, 9900, 30059, 30818, 30402, 30617, 39701, 54, 1337, 9802, 39000] as const;
 
 const KIND_PROFILE = 0;
 const KIND_ARTICLE = 30023;
+const KIND_WIKI = 30818;
+const KIND_LISTING = 30402;
+const KIND_REPO = 30617;
+const KIND_BOOKMARK = 39701;
+const KIND_PODCAST_EPISODE = 54;
+const KIND_SNIPPET = 1337;
+const KIND_HIGHLIGHT = 9802;
+const KIND_GROUP = 39000;
 const KIND_PICTURE = 20;
 const KIND_NSITE_ROOT = 15128;
 const KIND_NSITE_NAMED = 35128;
@@ -27,7 +35,7 @@ const KIND_LIVE_STREAM = 30311;
 const KIND_COMMUNITY = 34550;
 const KIND_APP = 32267;
 
-const ADDRESSABLE_KINDS = new Set([30023, 34235, 34236, 35128, 9900, 31922, 31923, 30311, 34550, 32267]);
+const ADDRESSABLE_KINDS = new Set([30023, 34235, 34236, 35128, 9900, 31922, 31923, 30311, 34550, 32267, 30818, 30402, 30617, 39701, 39000]);
 
 // Bounds chosen for a browser index, not a server one. Articles are the only
 // kind that regularly produce large text; the rest are titles and summaries.
@@ -413,6 +421,159 @@ function profileRow(event: NostrEvent, now: number): LocalRow | null {
   return row;
 }
 
+function podcastRow(event: NostrEvent, now: number): LocalRow | null {
+  const title = tagValue(event, 'title');
+  const description = tagValue(event, 'description');
+  if (!title && !description) return null;
+  const audio = event.tags.find((tag) => tag[0] === 'audio' && tag[1]);
+  const row = baseRow(event, now, 'podcast-episode', event.id);
+  row.title = clip(title, TITLE_LIMIT);
+  row.description = clip(description, DESCRIPTION_LIMIT);
+  row.thumbnailUrl = tagValue(event, 'image');
+  row.mediaUrl = audio?.[1] ?? null;
+  row.mediaType = audio?.[2] ?? 'audio/mpeg';
+  const episode = tagValue(event, 'episode');
+  const season = tagValue(event, 'season');
+  row.metadata = episode || season ? { ...(episode ? { episode } : {}), ...(season ? { season } : {}) } : null;
+  row.body = clip(stripMarkdown(event.content), BODY_LIMIT);
+  return row;
+}
+
+function snippetRow(event: NostrEvent, now: number): LocalRow | null {
+  const name = tagValue(event, 'name');
+  const description = tagValue(event, 'description');
+  if (!name && !description && !event.content?.trim()) return null;
+  const row = baseRow(event, now, 'snippet', event.id);
+  row.title = clip(name ?? description ?? 'Code snippet', TITLE_LIMIT);
+  row.description = clip(description, DESCRIPTION_LIMIT);
+  const language = tagValue(event, 'l') ?? tagValue(event, 'extension');
+  row.metadata = language ? { language } : null;
+  row.body = clip(event.content, BODY_LIMIT);
+  return row;
+}
+
+function highlightRow(event: NostrEvent, now: number): LocalRow | null {
+  const content = event.content?.trim();
+  if (!content) return null;
+  const context = tagValue(event, 'context');
+  const row = baseRow(event, now, 'highlight', event.id);
+  row.description = clip(context ?? content, DESCRIPTION_LIMIT);
+  row.endpoint = firstHttpLink(event, ['r']);
+  row.body = clip(content, BODY_LIMIT);
+  return row;
+}
+
+function groupRow(event: NostrEvent, now: number): LocalRow | null {
+  const itemId = tagValue(event, 'd');
+  if (!itemId) return null;
+  const row = baseRow(event, now, 'group', itemId);
+  row.title = clip(tagValue(event, 'name') ?? itemId, TITLE_LIMIT);
+  row.description = clip(tagValue(event, 'about'), DESCRIPTION_LIMIT);
+  row.thumbnailUrl = tagValue(event, 'picture');
+  row.endpoint = null; // a relay coordinate, not a web URL
+  const flags = event.tags.filter((tag) => ['private', 'closed'].includes(tag[0])).map((tag) => tag[0]);
+  row.metadata = flags.length ? { flags } : null;
+  return row;
+}
+
+/** NIP-54 `d` normalization, matching the Node adapter. */
+function normalizeWikiId(value: string | null): string | null {
+  const id = (value ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s-]+/gu, '')
+    .replace(/\s+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '');
+  return id || null;
+}
+
+function wikiRow(event: NostrEvent, now: number): LocalRow | null {
+  const itemId = normalizeWikiId(tagValue(event, 'd'));
+  if (!itemId) return null;
+  const row = baseRow(event, now, 'wiki', itemId);
+  row.title = clip(tagValue(event, 'title') ?? itemId, TITLE_LIMIT);
+  row.description = clip(tagValue(event, 'summary'), DESCRIPTION_LIMIT);
+  const language = tagValue(event, 'l');
+  row.metadata = language ? { language } : null;
+  row.hashtags = hashtagsOf(event);
+  row.body = clip(stripMarkdown(event.content), BODY_LIMIT);
+  return row;
+}
+
+function listingRow(event: NostrEvent, now: number): LocalRow | null {
+  const itemId = tagValue(event, 'd');
+  if (!itemId) return null;
+  const row = baseRow(event, now, 'listing', itemId);
+  row.title = clip(tagValue(event, 'title'), TITLE_LIMIT);
+  row.description = clip(tagValue(event, 'summary'), DESCRIPTION_LIMIT);
+  row.thumbnailUrl = tagValue(event, 'image');
+  row.location = tagValues(event, 'location').join(', ') || null;
+  const priceTag = event.tags.find((tag) => tag[0] === 'price' && tag[1]);
+  row.metadata = {
+    ...(priceTag
+      ? { price: { amount: priceTag[1] ?? null, currency: priceTag[2] ?? null, frequency: priceTag[3] ?? null } }
+      : {}),
+    ...(tagValue(event, 'status') ? { status: tagValue(event, 'status')?.toLowerCase() } : {}),
+  };
+  row.hashtags = hashtagsOf(event);
+  row.body = clip(stripMarkdown(event.content), BODY_LIMIT);
+  return row;
+}
+
+function repoRow(event: NostrEvent, now: number): LocalRow | null {
+  const itemId = tagValue(event, 'd');
+  if (!itemId) return null;
+  const row = baseRow(event, now, 'repo', itemId);
+  row.title = clip(tagValue(event, 'name') ?? itemId, TITLE_LIMIT);
+  row.description = clip(tagValue(event, 'description'), DESCRIPTION_LIMIT);
+  row.endpoint = firstHttpLink(event, ['web']);
+  if (!row.endpoint) {
+    try {
+      row.endpoint = `https://gitworkshop.dev/${nip19.naddrEncode({
+        kind: KIND_REPO,
+        pubkey: event.pubkey,
+        identifier: itemId,
+      })}`;
+    } catch {
+      row.endpoint = null;
+    }
+  }
+  const clone = tagValues(event, 'clone');
+  row.metadata = clone.length ? { clone } : null;
+  row.hashtags = hashtagsOf(event);
+  return row;
+}
+
+/** NIP-B0 omits the scheme for https bookmarks; only http(s) is navigable. */
+function normalizeBookmarkUrl(value: string | null): string | null {
+  if (!value?.trim()) return null;
+  const raw = value.trim();
+  const candidate = /^[a-z][a-z0-9+.-]*:/i.test(raw) ? raw : `https://${raw}`;
+  try {
+    const url = new URL(candidate);
+    return url.protocol === 'http:' || url.protocol === 'https:' ? url.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
+function bookmarkRow(event: NostrEvent, now: number): LocalRow | null {
+  const source = tagValue(event, 'd');
+  const url = normalizeBookmarkUrl(source);
+  if (!url) return null;
+  const host = (() => {
+    try { return new URL(url).host; } catch { return null; }
+  })();
+  const row = baseRow(event, now, 'bookmark', source!);
+  row.title = clip(tagValue(event, 'title') ?? host ?? source, TITLE_LIMIT);
+  row.body = clip(stripMarkdown(event.content), BODY_LIMIT);
+  row.description = clip(row.body, DESCRIPTION_LIMIT);
+  row.endpoint = url;
+  row.hashtags = hashtagsOf(event);
+  return row;
+}
+
 /**
  * Turns a relay event into an index row, or null when the event is not one
  * this edition indexes or is too incomplete to be a result (a manifest with
@@ -424,6 +585,22 @@ export function eventToRow(event: NostrEvent, now: number): LocalRow | null {
   switch (event.kind) {
     case KIND_ARTICLE:
       return articleRow(event, now);
+    case KIND_WIKI:
+      return wikiRow(event, now);
+    case KIND_LISTING:
+      return listingRow(event, now);
+    case KIND_REPO:
+      return repoRow(event, now);
+    case KIND_BOOKMARK:
+      return bookmarkRow(event, now);
+    case KIND_PODCAST_EPISODE:
+      return podcastRow(event, now);
+    case KIND_SNIPPET:
+      return snippetRow(event, now);
+    case KIND_HIGHLIGHT:
+      return highlightRow(event, now);
+    case KIND_GROUP:
+      return groupRow(event, now);
     case KIND_PICTURE:
     case 21:
     case 22:
@@ -515,7 +692,11 @@ function safeNpub(pubkey: string): string | null {
 }
 
 /** Row -> the exact payload `/search` returns, so components cannot tell the indexes apart. */
-export function toSearchResult(row: LocalRow, query: string): SearchResult {
+export function toSearchResult(
+  row: LocalRow,
+  query: string,
+  author: SearchResult['author'] = null,
+): SearchResult {
   const snippetSource = row.body && row.body.length > 0 ? row.body : row.description;
   const snippet = makeSnippet(snippetSource, query);
   return {
@@ -537,6 +718,7 @@ export function toSearchResult(row: LocalRow, query: string): SearchResult {
     liveStatus: row.liveStatus ?? null,
     participantCount: row.participantCount ?? null,
     platforms: row.platforms ?? null,
+    metadata: row.metadata ?? null,
     lastStatus: null,
     title: row.title,
     description: row.description,
@@ -551,5 +733,6 @@ export function toSearchResult(row: LocalRow, query: string): SearchResult {
     source: 'index',
     eventId: row.eventId ?? undefined,
     alternates: [],
+    author,
   };
 }

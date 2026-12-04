@@ -1,3 +1,5 @@
+import { isExpiredEvent } from './eventMeta.js';
+
 const CHECKPOINT_OVERLAP_SECONDS = 5 * 60;
 const INITIAL_BACKOFF_MS = 1_000;
 const MAX_BACKOFF_MS = 5 * 60_000;
@@ -120,12 +122,19 @@ export function subscribeRelayWithBackoff(pool, relay, source, filter, onEvent, 
 }
 
 export function discoverFromRelays(pool, relays, source, filter, onEvent, options = {}) {
+  // NIP-40: an event already past its expiration is never indexable. This is
+  // the cheapest place to drop it -- before any adapter resolves or stores
+  // it -- and it covers every adapter that uses this helper. Rows that expire
+  // after they were stored are swept by src/lifecycle.js.
+  const acceptedEvent = (event) => {
+    if (!isExpiredEvent(event)) onEvent(event);
+  };
   const { relayRegistry, ...subscriptionOptions } = options;
   const subscriptions = new Map();
   function addRelay(relay) {
     if (subscriptions.has(relay)) return;
     subscriptions.set(relay, subscribeRelayWithBackoff(
-      pool, relay, source, filter, onEvent, subscriptionOptions,
+      pool, relay, source, filter, acceptedEvent, subscriptionOptions,
     ));
   }
   function removeRelay(relay) {

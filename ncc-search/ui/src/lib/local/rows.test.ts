@@ -378,3 +378,84 @@ test('the d tag is the community title when no name is set', () => {
   const row = eventToRow(event({ kind: 34550, tags: [['d', 'writers']] }), NOW);
   assert.equal(row?.title, 'writers');
 });
+
+test('toSearchResult carries the joined author profile', () => {
+  const row = eventToRow(
+    event({
+      kind: 30023,
+      tags: [['d', 'with-author'], ['title', 'With author'], ['summary', 'A summary']],
+    }),
+    NOW,
+  );
+  const result = toSearchResult(row!, 'author', {
+    name: 'Alice Example',
+    picture: 'https://example.com/alice.png',
+    about: 'Builds things.',
+    nip05: null,
+  });
+  assert.deepEqual(result.author, {
+    name: 'Alice Example',
+    picture: 'https://example.com/alice.png',
+    about: 'Builds things.',
+    nip05: null,
+  });
+  assert.equal(result.nip05, null);
+});
+
+test('tier-1 kinds convert to searchable local rows', () => {
+  const wiki = eventToRow(event({
+    kind: 30818,
+    tags: [['d', 'What is Nostr?'], ['title', 'Nostr'], ['summary', 'A protocol']],
+    content: 'Nostr is a protocol.',
+  }), NOW);
+  assert.equal(wiki?.kind, 'wiki');
+  assert.equal(wiki?.itemId, 'what-is-nostr');
+
+  const listing = eventToRow(event({
+    kind: 30402,
+    tags: [['d', 'desk'], ['title', 'Desk'], ['price', '50', 'USD'], ['location', 'Berlin']],
+  }), NOW);
+  assert.equal(listing?.kind, 'listing');
+  assert.deepEqual(listing?.metadata?.price, { amount: '50', currency: 'USD', frequency: null });
+  assert.equal(listing?.location, 'Berlin');
+
+  const bookmark = eventToRow(event({
+    kind: 39701,
+    tags: [['d', 'example.com/post'], ['title', 'A post']],
+  }), NOW);
+  assert.equal(bookmark?.kind, 'bookmark');
+  assert.equal(bookmark?.endpoint, 'https://example.com/post');
+});
+
+test('tier-2 kinds convert to searchable local rows', () => {
+  const podcast = eventToRow(event({
+    kind: 54,
+    tags: [['title', 'Episode 1'], ['audio', 'https://example.com/1.mp3']],
+    content: 'Show notes',
+  }), NOW);
+  assert.equal(podcast?.kind, 'podcast-episode');
+  assert.equal(podcast?.mediaUrl, 'https://example.com/1.mp3');
+
+  const snippet = eventToRow(event({
+    kind: 1337,
+    tags: [['name', 'hello.js'], ['l', 'javascript']],
+    content: 'console.log("hi")',
+  }), NOW);
+  assert.equal(snippet?.kind, 'snippet');
+  assert.deepEqual(snippet?.metadata, { language: 'javascript' });
+
+  const highlight = eventToRow(event({
+    kind: 9802,
+    tags: [['r', 'https://example.com/article']],
+    content: 'A highlighted sentence.',
+  }), NOW);
+  assert.equal(highlight?.kind, 'highlight');
+  assert.equal(highlight?.endpoint, 'https://example.com/article');
+
+  const group = eventToRow(event({
+    kind: 39000,
+    tags: [['d', 'pizza'], ['name', 'Pizza Lovers']],
+  }), NOW);
+  assert.equal(group?.kind, 'group');
+  assert.equal(group?.itemId, 'pizza');
+});

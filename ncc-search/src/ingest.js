@@ -20,6 +20,14 @@ import { CALENDAR_KINDS } from './adapters/calendar.js';
 import { LIVE_STREAM_KINDS } from './adapters/live.js';
 import { APP_KINDS } from './adapters/app.js';
 import { COMMUNITY_KINDS } from './adapters/community.js';
+import { KIND_WIKI } from './adapters/wiki.js';
+import { KIND_LISTING } from './adapters/listing.js';
+import { KIND_REPO } from './adapters/repo.js';
+import { KIND_BOOKMARK } from './adapters/bookmark.js';
+import { KIND_PODCAST_EPISODE } from './adapters/podcast.js';
+import { KIND_SNIPPET } from './adapters/snippet.js';
+import { KIND_HIGHLIGHT } from './adapters/highlight.js';
+import { KIND_GROUP } from './adapters/group.js';
 
 /**
  * @param {{ nccCrawler?: { ingestEvent(event: object): void }|null,
@@ -69,6 +77,46 @@ export function routeEventToCrawlers(crawlers, event) {
   if (COMMUNITY_KINDS.includes(event.kind)) {
     if (!crawlers.contentCrawler?.ingestCommunity) return false;
     crawlers.contentCrawler.ingestCommunity(event);
+    return true;
+  }
+  if (event.kind === KIND_WIKI) {
+    if (!crawlers.contentCrawler?.ingestWiki) return false;
+    crawlers.contentCrawler.ingestWiki(event);
+    return true;
+  }
+  if (event.kind === KIND_LISTING) {
+    if (!crawlers.contentCrawler?.ingestListing) return false;
+    crawlers.contentCrawler.ingestListing(event);
+    return true;
+  }
+  if (event.kind === KIND_REPO) {
+    if (!crawlers.contentCrawler?.ingestRepo) return false;
+    crawlers.contentCrawler.ingestRepo(event);
+    return true;
+  }
+  if (event.kind === KIND_BOOKMARK) {
+    if (!crawlers.contentCrawler?.ingestBookmark) return false;
+    crawlers.contentCrawler.ingestBookmark(event);
+    return true;
+  }
+  if (event.kind === KIND_PODCAST_EPISODE) {
+    if (!crawlers.contentCrawler?.ingestPodcastEpisode) return false;
+    crawlers.contentCrawler.ingestPodcastEpisode(event);
+    return true;
+  }
+  if (event.kind === KIND_SNIPPET) {
+    if (!crawlers.contentCrawler?.ingestSnippet) return false;
+    crawlers.contentCrawler.ingestSnippet(event);
+    return true;
+  }
+  if (event.kind === KIND_HIGHLIGHT) {
+    if (!crawlers.contentCrawler?.ingestHighlight) return false;
+    crawlers.contentCrawler.ingestHighlight(event);
+    return true;
+  }
+  if (event.kind === KIND_GROUP) {
+    if (!crawlers.contentCrawler?.ingestGroup) return false;
+    crawlers.contentCrawler.ingestGroup(event);
     return true;
   }
   return false;

@@ -40,6 +40,7 @@ import { fetchUrl } from '../fetcher.js';
 import { extractDocument } from '../extract.js';
 import { postedAtOf } from '../postedAt.js';
 import { discoverFromRelays } from '../relayDiscovery.js';
+import { contentMeta } from '../eventMeta.js';
 
 export const KIND_ROOT_SITE = 15128;
 export const KIND_NAMED_SITE = 35128;
@@ -213,6 +214,7 @@ export class NsiteAdapter {
       entrySha256: entryPath ? manifest.paths.get(entryPath) : null,
       servers: manifest.servers,
       postedAt: postedAtOf(event),
+      ...contentMeta(event),
     };
   }
 

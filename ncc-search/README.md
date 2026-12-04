@@ -4,9 +4,13 @@ A separate, standalone process that discovers public Nostr-native content —
 NCC-02/NCC-05 service records, nsites (NIP-5A), NIP-23 articles, NIP-68/71
 pictures and videos (normal and short-form), NIP-52 calendar events, NIP-53
 live streams, NIP-72 communities, Nostr profiles (kind:0), npack
-(github.com/imattau/npack) package releases, and NIP-82/Zapstore software
-applications — resolves each per its own normative contract, and serves
-unified full-text search over the result.
+(github.com/imattau/npack) package releases, NIP-82/Zapstore software
+applications, NIP-54 wiki articles, NIP-99 classified listings, NIP-34 git
+repositories, NIP-B0 bookmarks, NIP-F4 podcast episodes, NIP-C0 code snippets,
+NIP-84 highlights and NIP-29 groups — resolves each per its own normative
+contract, and serves unified full-text search over the result. Short text
+notes (kind:1) participate in live NIP-50 search only; they are never
+bulk-crawled.
 
 This is not a feature of `ncc-server` or the `ncc-sidecar`: it runs as its own
 process/service, reads from the same relay list, and is intended to sit behind
@@ -111,10 +115,10 @@ checks:
 
 ## Pipeline
 
-Two adapters, sharing one relay pool, one `fetchUrl()` primitive
+A shared relay pool, one `fetchUrl()` primitive
 ([`src/fetcher.js`](src/fetcher.js)), one extractor
 ([`src/extract.js`](src/extract.js)), and one store
-([`src/store.js`](src/store.js)):
+([`src/store.js`](src/store.js)) behind every adapter:
 
 ```
 NCC-02/NCC-05 (src/crawl.js)
@@ -257,6 +261,51 @@ apps (src/adapters/app.js)  -- NIP-82 software applications / Zapstore
      "Zapstore spec"); this adapter follows the tag shape it and Zapstore's
      client use in practice. No APK bytes are ever fetched here.
 
+tier-1 relay-native kinds (src/adapters/wiki.js, listing.js, repo.js,
+                           bookmark.js)
+  wiki          -- NIP-54 kind:30818. Identity is the NIP-54-normalized
+                   `d`; title/summary plus Djot stripped to plain text for
+                   FTS. No web endpoint: a wiki entry is a relay coordinate.
+  listing       -- NIP-99 kind:30402. `d` is the identity, Markdown content
+                   becomes the body, and price/location/status are exposed
+                   as `metadata`/`location` for the result row. Drafts
+                   (30403) are not indexed.
+  repo          -- NIP-34 kind:30617. Name/description plus `web`, `clone`,
+                   `relays`, `maintainers` metadata. The link is `web` or
+                   gitworkshop.dev's naddr view. Patches, PRs and issues are
+                   deliberately not separate results.
+  bookmark      -- NIP-B0 kind:39701. `d` is the bookmarked URL (https is
+                   implied); only http(s) is accepted as a navigable link.
+  -- all four are addressable/relay-native and need no fetch step. Each has
+     its own `NCC_SEARCH_ENABLE_*` switch.
+
+tier-2 kinds (src/adapters/podcast.js, snippet.js, highlight.js, group.js)
+  podcast       -- NIP-F4 kind:54, audio URL + show notes; one row per
+                   episode, not per show.
+  snippet       -- NIP-C0 kind:1337; language/name/description with the code
+                   as body text.
+  highlight     -- NIP-84 kind:9802; the quoted text plus an http(s) `r`
+                   source link when one exists.
+  group         -- NIP-29 kind:39000, relay-signed metadata. Only groups
+                   hosted by a relay this node subscribes to are visible;
+                   that relay is the coordinate, not a web URL.
+  -- again relay-native, no fetch/verify, and individually switchable.
+
+lifecycle (src/lifecycle.js + src/eventMeta.js)
+  -- subscribes to NIP-09 kind:5 deletion requests and NIP-62 kind:62 vanish
+     requests, verifies their signatures, and removes the target row and/or
+     publishes a tombstone so the crawler's five-minute cursor overlap cannot
+     resurrect it. NIP-40 `expiration` is checked at discovery and upsert,
+     and a periodic sweep removes rows that expired after indexing. This is
+     the only place signatures are verified on ingest; a forged deletion must
+     never remove another author's content.
+
+profiles (src/store.js `getAuthor`, ui ProfilePreviewDialog)
+  -- search rows carry a joined `author` object (name/picture/about/verified
+     nip05) instead of forcing one kind:0 relay query per result. GET
+     /author/:pubkey adds per-kind counts and the author's most recent
+     indexed items for the profile preview dialog.
+
 NIP-50 (src/nip11.js + adapters/nip50.js)   -- live search, not a crawl adapter
   Nip11Prober    -- fetches each relay's NIP-11 document (wss:// -> https://,
                     Accept: application/nostr+json), caches whether
@@ -282,8 +331,10 @@ server.js -- GET /search?q= (merges the index with live NIP-50 hits, verified
              &live=false to skip the live fan-out, &relays=wss://… (up to
              `NCC_SEARCH_MAX_CLIENT_RELAYS`, wss only, private hosts refused)
              to include a signed-in reader's own NIP-65 relays in that live
-             fan-out, and &sort= to choose the order -- see "Posting dates
-             and result order" below), GET
+             fan-out, &kind=article,wiki to filter by row kind, &author=<hex>
+             to restrict to one author, and &sort= to choose the order -- see
+             "Posting dates and result order" below), GET /author/:pubkey
+             (profile preview: profile + per-kind counts + recent rows), GET
              /services/:pubkey/:itemId, GET /status (aggregate index
              size/counts and crawler health).
              Served by src/api.js only; the crawler (src/index.js) exposes
@@ -294,12 +345,14 @@ server.js -- GET /search?q= (merges the index with live NIP-50 hits, verified
 
 Article, image, video, short-video, event, live-stream, community, app, nsite
 and npack rows record `posted_at`: when the event that produced the row was
-posted, in unix seconds. For NIP-23 articles the `published_at` tag wins -- that is the date
-the author calls the publication date, and unlike `created_at` it does not
-move when the article is edited and republished. Everything else uses the
-event's `created_at` (for a NIP-53 live stream, the latest update). Profiles
-and NCC-02/05 service rows have no posting date: a kind:0 is a profile
-*update*, and an anchored service record has no single source event.
+posted, in unix seconds. For NIP-23 articles, NIP-99 listings and NIP-B0
+bookmarks the `published_at` tag wins -- that is the date the author calls
+the publication date, and unlike `created_at` it does not move when the
+entry is edited and republished. Everything else uses the event's
+`created_at` (for a NIP-53 live stream, the latest update). Profiles,
+NIP-29 group metadata and NCC-02/05 service rows have no posting date: a
+kind:0 is a profile *update*, group metadata is relay-generated, and an
+anchored service record has no single source event.
 `last_resolved_at` is a different thing (when the crawler last looked) and is
 still reported as `indexedAt`.
 

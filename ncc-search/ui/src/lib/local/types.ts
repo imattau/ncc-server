@@ -41,6 +41,8 @@ export interface LocalRow {
   participantCount?: number | null;
   /** NIP-82 app listings only: the `f` platform identifiers. */
   platforms?: string[] | null;
+  /** Adapter-specific structured fields (listing price, wiki language, ...). */
+  metadata?: Record<string, unknown> | null;
   title: string | null;
   description: string | null;
   /** Plain text, capped at BODY_LIMIT. Never rendered as Markdown. */

@@ -26,6 +26,14 @@ import { CALENDAR_KINDS } from './calendar.js';
 import { LIVE_STREAM_KINDS } from './live.js';
 import { APP_KINDS, resolveApp } from './app.js';
 import { COMMUNITY_KINDS, resolveCommunity } from './community.js';
+import { KIND_WIKI, resolveWiki } from './wiki.js';
+import { KIND_LISTING, resolveListing } from './listing.js';
+import { KIND_REPO, resolveRepo } from './repo.js';
+import { KIND_BOOKMARK, resolveBookmark } from './bookmark.js';
+import { KIND_PODCAST_EPISODE, resolvePodcastEpisode } from './podcast.js';
+import { KIND_SNIPPET, resolveSnippet } from './snippet.js';
+import { KIND_HIGHLIGHT, resolveHighlight } from './highlight.js';
+import { KIND_GROUP, resolveGroup } from './group.js';
 import { stripMarkdown } from './markdown.js';
 
 const SEARCHABLE_KINDS = [
@@ -33,12 +41,47 @@ const SEARCHABLE_KINDS = [
   KIND_ROOT_SITE,
   KIND_NAMED_SITE,
   KIND_ARTICLE_EVENT,
+  1, // NIP-10 short text notes: live-only, never bulk-crawled
   ...MEDIA_KINDS,
   ...CALENDAR_KINDS,
   ...LIVE_STREAM_KINDS,
   ...APP_KINDS,
   ...COMMUNITY_KINDS,
+  KIND_WIKI,
+  KIND_LISTING,
+  KIND_REPO,
+  KIND_BOOKMARK,
+  KIND_PODCAST_EPISODE,
+  KIND_SNIPPET,
+  KIND_HIGHLIGHT,
+  KIND_GROUP,
 ];
+
+const RESOLVER_BACKED_KINDS = new Set([
+  ...APP_KINDS,
+  ...COMMUNITY_KINDS,
+  KIND_WIKI,
+  KIND_LISTING,
+  KIND_REPO,
+  KIND_BOOKMARK,
+  KIND_PODCAST_EPISODE,
+  KIND_SNIPPET,
+  KIND_HIGHLIGHT,
+  KIND_GROUP,
+]);
+
+const LIVE_RESOLVERS = new Map([
+  [KIND_WIKI, resolveWiki],
+  [KIND_LISTING, resolveListing],
+  [KIND_REPO, resolveRepo],
+  [KIND_BOOKMARK, resolveBookmark],
+  [KIND_PODCAST_EPISODE, resolvePodcastEpisode],
+  [KIND_SNIPPET, resolveSnippet],
+  [KIND_HIGHLIGHT, resolveHighlight],
+  [KIND_GROUP, resolveGroup],
+  ...APP_KINDS.map((kind) => [kind, resolveApp]),
+  ...COMMUNITY_KINDS.map((kind) => [kind, resolveCommunity]),
+]);
 
 // Client-supplied relays (NIP-65 fan-out) get a short probe: a search request
 // should not wait the full configured timeout on a relay the caller just
@@ -168,23 +211,51 @@ function safeNpub(hexPubkey) {
 }
 
 function toLiveHit(event) {
-  // App and community listings have no generic `title`/`summary` shape to
-  // fall back on, so they go through the same resolvers the crawler uses.
-  // That keeps a live hit identical to the row it will become once indexed.
-  if (APP_KINDS.includes(event.kind) || COMMUNITY_KINDS.includes(event.kind)) {
-    const resolved = APP_KINDS.includes(event.kind) ? resolveApp(event) : resolveCommunity(event);
-    if (!resolved) return null;
+  // NIP-10 notes are live-search-only. There is no notes crawler: the
+  // firehose is far too large for a server index, and the existing
+  // verified rows always win over a live hit with the same key.
+  if (event.kind === 1) {
+    const content = stripMarkdown(event.content ?? '').trim();
+    if (!content) return null;
     return {
       pubkey: event.pubkey,
       npub: safeNpub(event.pubkey),
-      kind: resolved.kind,
-      itemId: resolved.itemId,
-      title: resolved.title,
-      description: resolved.description,
-      endpoint: resolved.endpoint,
-      thumbnailUrl: resolved.thumbnailUrl,
-      platforms: resolved.platforms ?? null,
-      hashtags: resolved.hashtags,
+      kind: 'note',
+      itemId: event.id,
+      title: null,
+      description: content.length > 600 ? `${content.slice(0, 599)}…` : content,
+      endpoint: null,
+      thumbnailUrl: null,
+      hashtags: event.tags
+        .filter((tag) => tag[0] === 't' && tag[1])
+        .map((tag) => tag[1].toLowerCase())
+        .slice(0, 12),
+      metadata: null,
+      eventId: event.id,
+      source: 'live',
+    };
+  }
+
+  // App, community and the tier-1/tier-2 kinds have no generic
+  // `title`/`summary` shape to fall back on, so they go through the same
+  // resolvers the crawler uses. That keeps a live hit identical to the row it
+  // will become once indexed.
+  const resolveLive = LIVE_RESOLVERS.get(event.kind);
+  const resolvedLive = resolveLive ? resolveLive(event) : null;
+  if (RESOLVER_BACKED_KINDS.has(event.kind) && !resolvedLive) return null;
+  if (resolvedLive) {
+    return {
+      pubkey: event.pubkey,
+      npub: safeNpub(event.pubkey),
+      kind: resolvedLive.kind,
+      itemId: resolvedLive.itemId,
+      title: resolvedLive.title,
+      description: resolvedLive.description,
+      endpoint: resolvedLive.endpoint,
+      thumbnailUrl: resolvedLive.thumbnailUrl,
+      platforms: resolvedLive.platforms ?? null,
+      hashtags: resolvedLive.hashtags,
+      metadata: resolvedLive.metadata ?? null,
       eventId: event.id,
       source: 'live',
     };

@@ -80,13 +80,31 @@ type KindFilter =
   | 'community'
   | 'profile'
   | 'app'
-  | 'npack';
+  | 'npack'
+  | 'wiki'
+  | 'listing'
+  | 'repo'
+  | 'bookmark'
+  | 'podcast-episode'
+  | 'snippet'
+  | 'highlight'
+  | 'group'
+  | 'note';
 
 const KIND_TABS: Array<{ value: KindFilter; label: string }> = [
   { value: 'all', label: 'All' },
   { value: 'ncc-service', label: 'NCC services' },
   { value: 'nsite', label: 'Sites' },
   { value: 'article', label: 'Articles' },
+  { value: 'wiki', label: 'Wiki' },
+  { value: 'bookmark', label: 'Bookmarks' },
+  { value: 'listing', label: 'Market' },
+  { value: 'repo', label: 'Code' },
+  { value: 'snippet', label: 'Snippets' },
+  { value: 'podcast-episode', label: 'Podcasts' },
+  { value: 'highlight', label: 'Highlights' },
+  { value: 'group', label: 'Groups' },
+  { value: 'note', label: 'Notes' },
   { value: 'image', label: 'Images' },
   { value: 'video', label: 'Videos' },
   { value: 'short-video', label: 'Shorts' },
@@ -104,6 +122,17 @@ function matchesFilter(result: SearchResult, filter: KindFilter) {
   return result.kind === filter;
 }
 
+/**
+ * The server-side `kind=` filter for a tab. The local/nsite edition keeps
+ * filtering in memory (its worker has no per-kind query), so this only runs
+ * in the server-hosted build.
+ */
+function kindsForFilter(filter: KindFilter): string[] {
+  if (filter === 'all') return [];
+  if (filter === 'nsite') return ['nsite-root', 'nsite-named'];
+  return [filter];
+}
+
 export function SearchPage() {
   const local = isLocalMode();
   const [query, setQuery] = useQueryState();
@@ -112,8 +141,17 @@ export function SearchPage() {
   const interests = useInterests(pubkey);
   const muteList = useMuteList(pubkey);
   const [sort, setSort] = useState<SearchSort>('relevance');
+  const [filter, setFilter] = useState<KindFilter>('all');
   const relay = useRelayPreference(pubkey);
-  const result = useSearch(query, pubkey ? PERSONALIZED_LIMIT : undefined, sort, relay.relays);
+  // Server-hosted results are filtered by the API (so paging and counts are
+  // correct); the local edition filters the loaded rows in memory below.
+  const result = useSearch(
+    query,
+    pubkey ? PERSONALIZED_LIMIT : undefined,
+    sort,
+    relay.relays,
+    local ? [] : kindsForFilter(filter),
+  );
   const [settingsOpen, setSettingsOpen] = useState(false);
   const hasQuery = query.trim().length > 0;
   // Also fetched on the landing page: its record count is what the tagline
@@ -125,7 +163,6 @@ export function SearchPage() {
   const crawlStatus = useLocalCrawlStatus();
   const recordCount = local ? crawlStatus?.recordCount : status.data?.index?.recordCount;
   const [taglineSeed] = useState(() => Math.floor(Math.random() * TAGLINES.length));
-  const [filter, setFilter] = useState<KindFilter>('all');
   const safeSearch = useSafeSearch();
   const blurNsfw = useBlurNsfw();
   const theme = useTheme();
@@ -187,12 +224,22 @@ export function SearchPage() {
     () => (safeSearch.enabled ? afterMute.filter((r) => !r.contentWarning) : afterMute),
     [afterMute, safeSearch.enabled],
   );
-  const counts = useMemo(
-    () => Object.fromEntries(
+  const apiCounts = result.data?.pages[0]?.counts;
+  const counts = useMemo(() => {
+    if (!local && apiCounts) {
+      const total = Object.values(apiCounts).reduce((sum, count) => sum + count, 0);
+      return Object.fromEntries(KIND_TABS.map((tab) => {
+        if (tab.value === 'all') return [tab.value, total];
+        if (tab.value === 'nsite') {
+          return [tab.value, (apiCounts['nsite-root'] ?? 0) + (apiCounts['nsite-named'] ?? 0)];
+        }
+        return [tab.value, apiCounts[tab.value] ?? 0];
+      })) as Record<KindFilter, number>;
+    }
+    return Object.fromEntries(
       KIND_TABS.map((tab) => [tab.value, results.filter((r) => matchesFilter(r, tab.value)).length]),
-    ) as Record<KindFilter, number>,
-    [results],
-  );
+    ) as Record<KindFilter, number>;
+  }, [results, apiCounts, local]);
   const filtered = results.filter((r) => matchesFilter(r, filter));
   const isGridView =
     filter === 'image'
@@ -449,7 +496,10 @@ function KindTabs({
     <nav className="mb-4 flex gap-5 overflow-x-auto border-b border-border text-sm [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" aria-label="Filter by result type">
       {tabs.map((tab) => {
         const count = counts[tab.value];
-        if (tab.value !== 'all' && count === 0) return null;
+        // Notes are live NIP-50 hits, not index rows, so their count is
+        // always zero here -- hiding the tab would make live note search
+        // unreachable. Keep it visible and omit the meaningless number.
+        if (tab.value !== 'all' && tab.value !== 'note' && count === 0) return null;
         return (
           <button
             key={tab.value}
@@ -463,7 +513,9 @@ function KindTabs({
             )}
           >
             {tab.label}
-            <span className="ml-1.5 text-xs text-muted-foreground">{count}</span>
+            {tab.value !== 'note' && (
+              <span className="ml-1.5 text-xs text-muted-foreground">{count}</span>
+            )}
           </button>
         );
       })}

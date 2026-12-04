@@ -17,8 +17,17 @@ import { discoverEvents, resolveEvent } from './calendar.js';
 import { discoverLiveStreams, resolveLiveStream } from './live.js';
 import { discoverApps, resolveApp } from './app.js';
 import { discoverCommunities, resolveCommunity } from './community.js';
+import { discoverWikis, resolveWiki } from './wiki.js';
+import { discoverListings, resolveListing } from './listing.js';
+import { discoverRepos, resolveRepo } from './repo.js';
+import { discoverBookmarks, resolveBookmark } from './bookmark.js';
+import { discoverPodcastEpisodes, resolvePodcastEpisode } from './podcast.js';
+import { discoverSnippets, resolveSnippet } from './snippet.js';
+import { discoverHighlights, resolveHighlight } from './highlight.js';
+import { discoverGroups, resolveGroup } from './group.js';
 import { resolveNip05 } from './nsite.js';
 import { takeSeenRelays } from '../relayTracking.js';
+import { contentMeta } from '../eventMeta.js';
 
 const NIP05_RECHECK_MS = 6 * 60 * 60_000;
 
@@ -47,7 +56,7 @@ export function startContentCrawler(config, store, pool) {
     const resolved = resolveArticle(event);
     if (!resolved.itemId) return;
     const existing = store.getService(resolved.pubkey, resolved.itemId);
-    store.upsertContent(resolved, existing?.nip05 ?? null, takeSeenRelays(pool, event.id));
+    store.upsertContent(resolved, existing?.nip05 ?? null, takeSeenRelays(pool, event.id), contentMeta(event));
     scheduleNip05(resolved.pubkey, 0);
   }
 
@@ -55,7 +64,7 @@ export function startContentCrawler(config, store, pool) {
     const resolved = resolveMedia(event);
     if (!resolved) return;
     const existing = store.getService(resolved.pubkey, resolved.itemId);
-    store.upsertContent(resolved, existing?.nip05 ?? null, takeSeenRelays(pool, event.id));
+    store.upsertContent(resolved, existing?.nip05 ?? null, takeSeenRelays(pool, event.id), contentMeta(event));
     scheduleNip05(resolved.pubkey, 0);
   }
 
@@ -63,7 +72,7 @@ export function startContentCrawler(config, store, pool) {
     const resolved = resolveEvent(event);
     if (!resolved) return;
     const existing = store.getService(resolved.pubkey, resolved.itemId);
-    store.upsertContent(resolved, existing?.nip05 ?? null, takeSeenRelays(pool, event.id));
+    store.upsertContent(resolved, existing?.nip05 ?? null, takeSeenRelays(pool, event.id), contentMeta(event));
     scheduleNip05(resolved.pubkey, 0);
   }
 
@@ -71,7 +80,7 @@ export function startContentCrawler(config, store, pool) {
     const resolved = resolveLiveStream(event);
     if (!resolved) return;
     const existing = store.getService(resolved.pubkey, resolved.itemId);
-    store.upsertContent(resolved, existing?.nip05 ?? null, takeSeenRelays(pool, event.id));
+    store.upsertContent(resolved, existing?.nip05 ?? null, takeSeenRelays(pool, event.id), contentMeta(event));
     scheduleNip05(resolved.pubkey, 0);
   }
 
@@ -79,7 +88,7 @@ export function startContentCrawler(config, store, pool) {
     const resolved = resolveApp(event);
     if (!resolved) return;
     const existing = store.getService(resolved.pubkey, resolved.itemId);
-    store.upsertContent(resolved, existing?.nip05 ?? null, takeSeenRelays(pool, event.id));
+    store.upsertContent(resolved, existing?.nip05 ?? null, takeSeenRelays(pool, event.id), contentMeta(event));
     scheduleNip05(resolved.pubkey, 0);
   }
 
@@ -87,7 +96,71 @@ export function startContentCrawler(config, store, pool) {
     const resolved = resolveCommunity(event);
     if (!resolved) return;
     const existing = store.getService(resolved.pubkey, resolved.itemId);
-    store.upsertContent(resolved, existing?.nip05 ?? null, takeSeenRelays(pool, event.id));
+    store.upsertContent(resolved, existing?.nip05 ?? null, takeSeenRelays(pool, event.id), contentMeta(event));
+    scheduleNip05(resolved.pubkey, 0);
+  }
+
+  function ingestWiki(event) {
+    const resolved = resolveWiki(event);
+    if (!resolved) return;
+    const existing = store.getService(resolved.pubkey, resolved.itemId);
+    store.upsertContent(resolved, existing?.nip05 ?? null, takeSeenRelays(pool, event.id), contentMeta(event));
+    scheduleNip05(resolved.pubkey, 0);
+  }
+
+  function ingestListing(event) {
+    const resolved = resolveListing(event);
+    if (!resolved) return;
+    const existing = store.getService(resolved.pubkey, resolved.itemId);
+    store.upsertContent(resolved, existing?.nip05 ?? null, takeSeenRelays(pool, event.id), contentMeta(event));
+    scheduleNip05(resolved.pubkey, 0);
+  }
+
+  function ingestRepo(event) {
+    const resolved = resolveRepo(event);
+    if (!resolved) return;
+    const existing = store.getService(resolved.pubkey, resolved.itemId);
+    store.upsertContent(resolved, existing?.nip05 ?? null, takeSeenRelays(pool, event.id), contentMeta(event));
+    scheduleNip05(resolved.pubkey, 0);
+  }
+
+  function ingestBookmark(event) {
+    const resolved = resolveBookmark(event);
+    if (!resolved) return;
+    const existing = store.getService(resolved.pubkey, resolved.itemId);
+    store.upsertContent(resolved, existing?.nip05 ?? null, takeSeenRelays(pool, event.id), contentMeta(event));
+    scheduleNip05(resolved.pubkey, 0);
+  }
+
+  function ingestPodcastEpisode(event) {
+    const resolved = resolvePodcastEpisode(event);
+    if (!resolved) return;
+    const existing = store.getService(resolved.pubkey, resolved.itemId);
+    store.upsertContent(resolved, existing?.nip05 ?? null, takeSeenRelays(pool, event.id), contentMeta(event));
+    scheduleNip05(resolved.pubkey, 0);
+  }
+
+  function ingestSnippet(event) {
+    const resolved = resolveSnippet(event);
+    if (!resolved) return;
+    const existing = store.getService(resolved.pubkey, resolved.itemId);
+    store.upsertContent(resolved, existing?.nip05 ?? null, takeSeenRelays(pool, event.id), contentMeta(event));
+    scheduleNip05(resolved.pubkey, 0);
+  }
+
+  function ingestHighlight(event) {
+    const resolved = resolveHighlight(event);
+    if (!resolved) return;
+    const existing = store.getService(resolved.pubkey, resolved.itemId);
+    store.upsertContent(resolved, existing?.nip05 ?? null, takeSeenRelays(pool, event.id), contentMeta(event));
+    scheduleNip05(resolved.pubkey, 0);
+  }
+
+  function ingestGroup(event) {
+    const resolved = resolveGroup(event);
+    if (!resolved) return;
+    const existing = store.getService(resolved.pubkey, resolved.itemId);
+    store.upsertContent(resolved, existing?.nip05 ?? null, takeSeenRelays(pool, event.id), contentMeta(event));
     scheduleNip05(resolved.pubkey, 0);
   }
 
@@ -109,6 +182,30 @@ export function startContentCrawler(config, store, pool) {
     : null;
   const communitySub = config.enableCommunities
     ? discoverCommunities(pool, config.relays, ingestCommunity, subscriptionOptions)
+    : null;
+  const wikiSub = config.enableWiki
+    ? discoverWikis(pool, config.relays, ingestWiki, subscriptionOptions)
+    : null;
+  const listingSub = config.enableListings
+    ? discoverListings(pool, config.relays, ingestListing, subscriptionOptions)
+    : null;
+  const repoSub = config.enableRepos
+    ? discoverRepos(pool, config.relays, ingestRepo, subscriptionOptions)
+    : null;
+  const bookmarkSub = config.enableBookmarks
+    ? discoverBookmarks(pool, config.relays, ingestBookmark, subscriptionOptions)
+    : null;
+  const podcastSub = config.enablePodcasts
+    ? discoverPodcastEpisodes(pool, config.relays, ingestPodcastEpisode, subscriptionOptions)
+    : null;
+  const snippetSub = config.enableSnippets
+    ? discoverSnippets(pool, config.relays, ingestSnippet, subscriptionOptions)
+    : null;
+  const highlightSub = config.enableHighlights
+    ? discoverHighlights(pool, config.relays, ingestHighlight, subscriptionOptions)
+    : null;
+  const groupSub = config.enableGroups
+    ? discoverGroups(pool, config.relays, ingestGroup, subscriptionOptions)
     : null;
 
   async function processNip05(pubkey) {
@@ -144,6 +241,14 @@ export function startContentCrawler(config, store, pool) {
     ingestLiveStream,
     ingestApp,
     ingestCommunity,
+    ingestWiki,
+    ingestListing,
+    ingestRepo,
+    ingestBookmark,
+    ingestPodcastEpisode,
+    ingestSnippet,
+    ingestHighlight,
+    ingestGroup,
     stop() {
       clearInterval(interval);
       articleSub.close();
@@ -152,6 +257,14 @@ export function startContentCrawler(config, store, pool) {
       liveSub?.close();
       appSub?.close();
       communitySub?.close();
+      wikiSub?.close();
+      listingSub?.close();
+      repoSub?.close();
+      bookmarkSub?.close();
+      podcastSub?.close();
+      snippetSub?.close();
+      highlightSub?.close();
+      groupSub?.close();
     },
   };
 }

@@ -23,19 +23,28 @@ actually reads like a search engine result.
   [`../src/server.js`](../src/server.js). Results carry a `kind` field
   (`ncc-service` / `nsite-root` / `nsite-named` / `article` / `image` /
   `video` / `short-video` / `event` / `live-stream` / `community` /
-  `profile` / `npack` / `app`),
+  `profile` / `npack` / `app` / `wiki` / `listing` / `repo` / `bookmark` /
+  `podcast-episode` / `snippet` / `highlight` / `group` / `note`),
   a `source` field (`index` = verified/discovered by the crawler,
   `live` = a just-found NIP-50 hit, not yet even discovered), and, when
-  verified, a `nip05` handle.
+  verified, a `nip05` handle. Every row also carries an `author` object
+  (name/picture/about/verified nip05), joined from the indexed kind:0.
 - **This UI** is a thin client over that endpoint, plus two pieces of
   client-side work the backend deliberately doesn't do:
-    - [`src/hooks/useAuthor.ts`](src/hooks/useAuthor.ts) resolves a result's
-      `kind:0` profile for display only (a name instead of a bare npub), via
-      [Nostrify](https://nostrify.dev/) (`src/lib/nostrPool.ts` — a minimal,
-      read-only, no-login `NPool`, not `test-app`'s full `NostrProvider`,
-      since this page never publishes). `nip05`, when the backend already
-      verified it, always takes priority over this display-only lookup — see
-      `ResultRow.tsx`.
+    - [`src/hooks/useAuthor.ts`](src/hooks/useAuthor.ts) is now a fallback:
+      every indexed result already carries the joined `author` profile, so
+      the common path renders a name/avatar without a relay query. The hook
+      is used only for a live NIP-50 hit whose author is not indexed yet.
+      `nip05`, when the backend verified it, always takes priority over the
+      display-only lookup — see `ResultRow.tsx`.
+    - [`ProfilePreviewDialog`](src/components/ProfilePreviewDialog.tsx) opens
+      from a profile card or any result's author chip. It is the profile
+      counterpart to `ArticlePreviewDialog` — same `<dialog>` behaviour, but
+      the header is instant from the joined `author` and `GET /author/:pubkey`
+      adds per-kind counts and recent items. It links out to njump and makes
+      the whole profile card clickable even when the profile has no website
+      (previously the card only linked to `endpoint`, so a profile without an
+      http(s) website did nothing).
     - For `image`/`video` results, the browser loads the media directly
       from its original host — never proxied through the backend (which
       never touches media bytes at all, see `../src/adapters/media.js`).

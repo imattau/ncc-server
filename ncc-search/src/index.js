@@ -20,6 +20,7 @@ import { startNsiteCrawler } from './adapters/nsite-crawl.js';
 import { startContentCrawler } from './adapters/content-crawl.js';
 import { startProfileCrawler } from './adapters/profile-crawl.js';
 import { startNpackCrawler } from './adapters/npack-crawl.js';
+import { startLifecycleCrawler } from './lifecycle.js';
 import { createInternalServer } from './internal.js';
 import { createCrawlMonitor } from './crawlMonitor.js';
 
@@ -55,6 +56,7 @@ const nsiteCrawler = config.enableNsite ? startNsiteCrawler(config, store, pool)
 const contentCrawler = config.enableContent ? startContentCrawler(config, store, pool) : null;
 const profileCrawler = config.enableProfiles ? startProfileCrawler(config, store, pool) : null;
 const npackCrawler = config.enableNpack ? startNpackCrawler(config, store, pool) : null;
+const lifecycleCrawler = startLifecycleCrawler(config, store, pool);
 const relayLearning = startRelayLearning(config, store, pool, config.relayRegistry);
 
 const internal = createInternalServer({

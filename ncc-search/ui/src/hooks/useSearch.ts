@@ -9,6 +9,7 @@ export function useSearch(
   pageSize?: number,
   sort: SearchSort = 'relevance',
   relays: string[] = [],
+  kinds: string[] = [],
 ) {
   const trimmed = query.trim();
   const queryClient = useQueryClient();
@@ -16,6 +17,7 @@ export function useSearch(
   const lastVersion = useRef<number | null>(null);
   // A stable cache key for the relay set without depending on array identity.
   const relayKey = relays.join(',');
+  const kindKey = kinds.join(',');
 
   // The local index grows while the reader is on the page, so results would
   // otherwise be a snapshot of whatever had been crawled at query time. This
@@ -47,10 +49,11 @@ export function useSearch(
   return useInfiniteQuery({
     // The sort part of the key makes changing it start a fresh page 1
     // instead of appending differently-ordered pages to the old ones. The
-    // relay key does the same when the reader switches relay sources.
-    queryKey: ['ncc-search', trimmed, pageSize ?? null, sort, relayKey],
+    // relay and kind keys do the same when the reader switches relay sources
+    // or tabs.
+    queryKey: ['ncc-search', trimmed, pageSize ?? null, sort, relayKey, kindKey],
     queryFn: ({ pageParam, signal }) =>
-      search(trimmed, { signal, limit: pageSize, offset: pageParam, sort, relays }),
+      search(trimmed, { signal, limit: pageSize, offset: pageParam, sort, relays, kinds }),
     initialPageParam: 0,
     // Each page's offset is just the count of rows fetched so far -- the
     // index's `rank` order is stable within a query, so this never skips

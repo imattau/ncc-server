@@ -13,7 +13,16 @@ export type ResultKind =
   | 'profile'
   | 'npack'
   | 'app'
-  | 'community';
+  | 'community'
+  | 'wiki'
+  | 'listing'
+  | 'repo'
+  | 'bookmark'
+  | 'podcast-episode'
+  | 'snippet'
+  | 'highlight'
+  | 'group'
+  | 'note';
 
 /**
  * Result orders GET /search accepts. `relevance` is the backend's FTS/bm25
@@ -95,6 +104,11 @@ export interface SearchResult {
   // useSafeSearch to filter/label; this backend makes no safety judgment
   // itself, it only exposes what the publisher tagged.
   contentWarning?: string | null;
+  /**
+   * Adapter-specific structured fields, when the backend has any: listing
+   * price/status, repo clone URLs, wiki language. Null/absent for most rows.
+   */
+  metadata?: Record<string, unknown> | null;
   // 'index' = resolved/verified by the backend crawler (or, for
   // article/image/video, simply discovered -- there's nothing to verify);
   // 'live' = a just-found NIP-50 relay hit, not yet even discovered by the
@@ -104,6 +118,18 @@ export interface SearchResult {
   eventId?: string;
   /** Other records from the same publisher with identical kind/title/description, collapsed into this one. */
   alternates?: Array<{ itemId: string; kind: ResultKind }>;
+  /**
+   * The author's indexed profile, joined onto every result by the backend so
+   * a row can show a name/avatar without one kind:0 relay query per row.
+   * `nip05` is the verified handle only (never a raw claimed field). Null for
+   * live NIP-50 hits whose author is not indexed yet.
+   */
+  author?: {
+    name: string | null;
+    picture: string | null;
+    about: string | null;
+    nip05: string | null;
+  } | null;
 }
 
 export interface SearchResponse {
@@ -114,6 +140,40 @@ export interface SearchResponse {
   // SearchPage.tsx. Live NIP-50 hits never affect this; they're only ever
   // attached to the first page (see server.js).
   hasMore: boolean;
+  /**
+   * Row counts by kind for the whole query, not just the loaded page. Sent on
+   * page 1 only; the tab bar uses these instead of counting `results`, which
+   * was wrong as soon as the query had more than one page.
+   */
+  counts?: Record<string, number>;
+}
+
+export interface AuthorProfile {
+  pubkey: string;
+  npub?: string | null;
+  name: string | null;
+  about: string | null;
+  picture: string | null;
+  website: string | null;
+  nip05: string | null;
+  indexedAt?: number | null;
+}
+
+export interface AuthorResponse {
+  profile: AuthorProfile | null;
+  counts: Record<string, number>;
+  recent: Array<{
+    itemId: string;
+    kind: ResultKind;
+    endpoint?: string | null;
+    title?: string | null;
+    description?: string | null;
+    thumbnailUrl?: string | null;
+    mediaUrl?: string | null;
+    mediaType?: string | null;
+    postedAt?: number | null;
+    indexedAt?: number | null;
+  }>;
 }
 
 export interface CrawlerStatus {
@@ -167,6 +227,10 @@ export async function search(
     signal?: AbortSignal;
     /** The signed-in user's NIP-65 read relays, when that setting is on. */
     relays?: string[];
+    /** Restrict to these row kinds (server-hosted edition only). */
+    kinds?: string[];
+    /** Restrict to one author's hex pubkey. */
+    author?: string;
   } = {},
 ): Promise<SearchResponse> {
   // The nsite edition runs its own crawler and index in a Web Worker (see
@@ -178,6 +242,8 @@ export async function search(
   if (opts.limit) url.searchParams.set('limit', String(opts.limit));
   if (opts.offset) url.searchParams.set('offset', String(opts.offset));
   if (opts.sort && opts.sort !== 'relevance') url.searchParams.set('sort', opts.sort);
+  if (opts.kinds?.length) url.searchParams.set('kind', opts.kinds.join(','));
+  if (opts.author) url.searchParams.set('author', opts.author);
   // Only page 1 can use client relays: the live fan-out is first-page-only,
   // so appending the list to later pages would leak their URLs into requests
   // that cannot use them.
@@ -195,6 +261,23 @@ export async function search(
     throw new Error(message);
   }
   return res.json();
+}
+
+/**
+ * The profile preview's detail endpoint. The header already comes from the
+ * joined `author` on each result; this adds per-kind counts and recent items.
+ * The nsite edition has no server, so it uses only the local profile row
+ * (the dialog skips this call there).
+ */
+export async function fetchAuthor(
+  pubkey: string,
+  signal?: AbortSignal,
+): Promise<AuthorResponse | null> {
+  if (isLocalMode()) return null;
+  const res = await fetch(new URL(`/author/${encodeURIComponent(pubkey)}`, API_BASE), { signal });
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error(`Profile unavailable (HTTP ${res.status})`);
+  return res.json() as Promise<AuthorResponse>;
 }
 
 export async function getStatus(signal?: AbortSignal): Promise<SearchStatus> {
